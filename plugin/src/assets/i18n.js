@@ -18,7 +18,8 @@
       'banner.failsafe': 'CPU temperature unreadable: every fan at full speed.',
       'banner.readonly': 'Another program drives the fans ({what}). FanFlow only shows readings.',
       'banner.external': 'a fan was changed outside FanFlow',
-      'banner.externalFan': '{fan} was changed outside FanFlow; FanFlow tries again every 5 minutes, saving the settings takes it back at once',
+      'banner.externalFan': '{fan} taken back by the BIOS or another program',
+      'banner.taken': '{fan} was taken back by the BIOS or another program. FanFlow only shows readings and tries again in 5 minutes, or as soon as you save the settings.',
       'banner.bios': 'FanFlow is switched off: the BIOS drives the fans.',
       'banner.stopped': 'The FanFlow service is not running.',
       'banner.new': 'New fan output(s) found: {n}.', 'banner.missing': '{n} fan(s) no longer found: {list}.',
@@ -59,7 +60,8 @@
       'banner.failsafe': 'Température CPU illisible : tous les ventilateurs à fond.',
       'banner.readonly': 'Un autre programme pilote les ventilateurs ({what}). FanFlow affiche seulement les mesures.',
       'banner.external': 'un ventilateur a été changé en dehors de FanFlow',
-      'banner.externalFan': '{fan} a été changé en dehors de FanFlow ; nouvel essai toutes les 5 minutes, enregistrer les réglages reprend la main tout de suite',
+      'banner.externalFan': '{fan} repris par le BIOS ou un autre programme',
+      'banner.taken': '{fan} a été repris par le BIOS ou un autre programme. FanFlow affiche seulement les mesures et réessaie dans 5 minutes, ou dès que vous enregistrez les réglages.',
       'banner.bios': 'FanFlow est désactivé : le BIOS pilote les ventilateurs.',
       'banner.stopped': 'Le service FanFlow ne tourne pas.',
       'banner.new': 'Nouvelle(s) sortie(s) de ventilateur trouvée(s) : {n}.', 'banner.missing': '{n} ventilateur(s) introuvable(s) : {list}.',
@@ -119,10 +121,20 @@
   function conflictText(state) {
     return (state.conflicts || []).map(function (c) {
       if (c !== 'external') return c;
-      var id = (state.external || {}).fan, f = null;
-      (state.fans || []).forEach(function (x) { if (x.id === id) f = x; });
+      var f = takenFan(state);
       return f ? t('banner.externalFan', { fan: fanName(f) }) : t('banner.external');
     }).join(', ');
+  }
+  function takenFan(state) {
+    var id = (state.external || {}).fan, f = null;
+    (state.fans || []).forEach(function (x) { if (x.id === id) f = x; });
+    return f;
+  }
+  // Text of the read-only banner: one fan taken back gets its own sentence.
+  function readonlyText(state) {
+    var c = state.conflicts || [], f = takenFan(state);
+    if (c.length === 1 && c[0] === 'external' && f) return t('banner.taken', { fan: fanName(f) });
+    return t('banner.readonly', { what: conflictText(state) });
   }
   // State of a fan FanFlow does not drive: "running since 14:32", "stopped since 14:40".
   function otherStatus(o) {
@@ -163,6 +175,6 @@
       '<polyline points="0,24 ' + line + ' 100,24" class="ff-spark-fill"/><polyline points="' + line + '" class="ff-spark-line"/></svg>';
   }
 
-  window.FanFlow = { t: t, esc: esc, lang: lang, gpuName: gpuName, sourceName: sourceName, fanName: fanName, conflictText: conflictText, otherStatus: otherStatus, heat: heat, limitFor: limitFor, rotor: rotor, sparkline: sparkline,
+  window.FanFlow = { t: t, esc: esc, lang: lang, gpuName: gpuName, sourceName: sourceName, fanName: fanName, conflictText: conflictText, readonlyText: readonlyText, otherStatus: otherStatus, heat: heat, limitFor: limitFor, rotor: rotor, sparkline: sparkline,
     base: '/plugins/fanflow' };
 })();

@@ -94,7 +94,7 @@ const server = http.createServer((req, res) => {
     return;
   }
   let file;
-  if (url.pathname === '/plugins/fanflow/include/status.php') file = path.join(fixture, url.searchParams.get('full') ? 'status-full.json' : 'status.json');
+  if (url.pathname === '/plugins/fanflow/include/status.php') file = path.join(fixture, url.searchParams.get('full') ? 'status-full.json' : `status${variant}.json`);
   else if (url.pathname.startsWith('/plugins/fanflow/')) file = path.join(src, url.pathname.slice('/plugins/fanflow/'.length));
   else if (url.pathname.startsWith('/webGui/')) file = path.join(dynamix, url.pathname.slice('/webGui/'.length));
   else if (url.pathname.startsWith('/plugins/Glacier-Theme/')) file = path.join(glacier, 'plugin/src', url.pathname.slice('/plugins/Glacier-Theme/'.length));
@@ -106,15 +106,18 @@ await new Promise((r) => server.listen(Number(process.env.FF_PORT) || 0, '127.0.
 const base = `http://127.0.0.1:${server.address().port}`;
 if (process.env.SERVE) { console.log(`${base}/page/<dashboard|settings>/<white|black|glacier|glacier-dark>/<fr|en>`); await new Promise(() => {}); }
 
+let variant = ''; // '-readonly': the tile with the read-only banner
 const browser = await chromium.launch();
 const jobs = [];
 for (const mode of ['white', 'black', 'glacier', 'glacier-dark']) {
   jobs.push(['dashboard', mode, 'fr', 1440], ['settings', mode, 'fr', 1440]);
 }
 jobs.push(['dashboard', 'glacier', 'en', 1440], ['settings', 'glacier', 'en', 1440],
-  ['dashboard', 'glacier', 'fr', 390], ['settings', 'glacier', 'fr', 390], ['dashboard', 'white', 'fr', 390]);
+  ['dashboard', 'glacier', 'fr', 390], ['settings', 'glacier', 'fr', 390], ['dashboard', 'white', 'fr', 390],
+  ['dashboard', 'glacier', 'fr', 1440, '-readonly'], ['dashboard', 'white', 'fr', 1440, '-readonly'], ['dashboard', 'glacier', 'fr', 390, '-readonly']);
 let problems = 0;
-for (const [name, mode, lang, width] of jobs) {
+for (const [name, mode, lang, width, v = ''] of jobs) {
+  variant = v;
   const ctx = await browser.newContext({ viewport: { width, height: 900 }, deviceScaleFactor: 1 });
   const tab = await ctx.newPage();
   const errors = [];
@@ -124,11 +127,19 @@ for (const [name, mode, lang, width] of jobs) {
   await tab.evaluate(() => document.fonts.ready);
   // The webGUI's footer is fixed to the window: in a full-page shot it would sit mid-page.
   await tab.addStyleTag({ content: '#footer { position: static !important; }' });
-  const label = `${name}-${mode}-${lang}-${width < 600 ? 'phone' : 'desktop'}`;
+  const label = `${name}${variant}-${mode}-${lang}-${width < 600 ? 'phone' : 'desktop'}`;
   const out = path.join(shots, `${label}.png`);
   if (name === 'dashboard') await tab.locator('tbody[title="FanFlow"]').screenshot({ path: out });
   else await tab.screenshot({ path: out, fullPage: true });
-  const overflow = await tab.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  // Overflow of the page, or of the tile inside its column (cut off by the Dashboard).
+  const overflow = await tab.evaluate((dash) => {
+    const page = document.documentElement.scrollWidth - window.innerWidth;
+    const tile = dash ? document.getElementById('fanflow-tile') : null;
+    let clip = tile && tile.parentElement;
+    while (clip && clip !== document.body && getComputedStyle(clip).overflowX === 'visible') clip = clip.parentElement;
+    const cut = tile && clip && clip !== document.body ? tile.getBoundingClientRect().right - clip.getBoundingClientRect().right : 0;
+    return Math.max(page, Math.round(cut));
+  }, name === 'dashboard');
   if (overflow > 0 || errors.length) problems++;
   console.log(`${out}${overflow > 0 ? `  (horizontal overflow ${overflow}px)` : ''}${errors.length ? `  errors: ${errors.join(' | ')}` : ''}`);
   await ctx.close();

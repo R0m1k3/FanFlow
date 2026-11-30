@@ -1,4 +1,9 @@
 ###@@VERSION@@
+- Fix: the "another program drives the fans" banner could still come back with no other program installed. Some chips move their output step by step towards the value written, which FanFlow took for someone else changing it. Now only an output put back out of manual mode (by the BIOS or a program) counts; a value that moved is simply written again and FanFlow keeps driving the fan.
+- Fix: on the Dashboard (Glacier theme), a long banner stayed on one line and pushed the fan speeds out of the tile. Texts now wrap inside the tile.
+- When a fan is taken back, the banner and the notification say so in one plain sentence.
+
+###2026.11.28.1316
 - Fix: FanFlow could say "another program drives the fans" with no other program installed, then stop driving them until the settings were saved. Some sensor chips read back a slightly different value than the one written; FanFlow now takes the chip's answer as the reference, writes its value again when in doubt, and only gives up after five passes in a row. Even then it tries again every 5 minutes, and the banner names the fan concerned (details in the system log).
 - Only one copy of the service can run at a time.
 

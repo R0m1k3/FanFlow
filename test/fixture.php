@@ -46,4 +46,11 @@ foreach (['status' => '', 'status-full' => '$_GET["full"] = 1; '] as $name => $p
   file_put_contents("$out/$name.json", json_encode($s, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
 }
 echo "mode {$s['mode']}, " . count($s['fans']) . " fans, " . count($s['history']['t']) . " history points -> $out\n";
+// The same state after a fan was taken by another program: read-only, with the long banner.
+$s = json_decode(file_get_contents("$out/status.json"), true);
+$taken = $s['fans'][count($s['fans']) - 1]['id'];
+$s['mode'] = 'readonly';
+$s['conflicts'] = ['external'];
+$s['external'] = ['fan' => $taken, 'enable' => 5, 'value' => 180, 'written' => 102, 'at' => time()];
+file_put_contents("$out/status-readonly.json", json_encode($s, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
 exec('rm -rf ' . escapeshellarg($root));
