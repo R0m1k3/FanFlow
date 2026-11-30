@@ -12,6 +12,16 @@ function sim_step(string $root): void {
     // the output (a new value at each tick). 'takeover': it puts the output back in automatic mode.
     if (isset($f['fight'])) { file_put_contents("$dir/pwm{$f['pwm']}_enable", "1\n"); $n = (int)@file_get_contents("$root/fight") + 1; file_put_contents("$root/fight", $n); file_put_contents("$dir/pwm{$f['pwm']}", (100 + $n * 53 % 150) . "\n"); }
     if (isset($f['takeover'])) file_put_contents("$dir/pwm{$f['pwm']}_enable", "5\n");
+    // 'ramp': the chip moves its output step by step towards the value written (smooth ramp).
+    if (isset($f['ramp'])) {
+      $file = "$dir/pwm{$f['pwm']}"; $mem = "$root/ramp-{$f['pwm']}.json";
+      $now = (int)trim((string)@file_get_contents($file));
+      $r = json_decode((string)@file_get_contents($mem), true) ?: ['target' => $now, 'shown' => $now];
+      if ($now !== $r['shown']) $r['target'] = $now; // FanFlow wrote a new value
+      $r['shown'] += max(-$f['ramp'], min($f['ramp'], $r['target'] - $r['shown']));
+      file_put_contents($file, "{$r['shown']}\n");
+      file_put_contents($mem, json_encode($r));
+    }
     if (isset($f['clamp'])) {
       $now = (int)trim((string)@file_get_contents("$dir/pwm{$f['pwm']}"));
       if ($now > $f['clamp']) file_put_contents("$dir/pwm{$f['pwm']}", "{$f['clamp']}\n");

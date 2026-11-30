@@ -163,7 +163,7 @@ class FanFlow {
     $fanIds = array_keys($this->hardware['fans'] ?? []);
 
     if ($this->conflicts) {
-      if ($this->mode !== 'readonly' && $cfg['notify']) ff_notify('conflict', ff_message('conflict.subject'), ff_message('conflict.body', ['what' => implode(', ', $this->conflicts)]));
+      if ($this->mode !== 'readonly' && $cfg['notify']) ff_notify('conflict', ff_message('conflict.subject'), ff_message('conflict.body', ['what' => implode(', ', array_map(fn($c) => $c === 'external' ? ff_message('conflict.external') : $c, $this->conflicts))]));
       $this->mode = 'readonly';
       $this->fans = [];          // hands off: the other program owns the outputs now
     } elseif (!$fanIds) {
@@ -206,21 +206,19 @@ class FanFlow {
       $st = ['by' => 'bios', 'pct' => ff_pwm_to_pct(ff_pwm_get($dir, $ch) ?? 0)];
       return;
     }
-    // Did someone else change the output since FanFlow wrote it? Some chips read back another
-    // value than the one written (the real output, rounded or clamped): the first value read after
-    // a write is taken as the chip's answer ('echo'), and only a change from it counts. On every
-    // doubt FanFlow writes its value again; only an output changed back five passes in a row
-    // means another program really drives it.
+    // Did someone else take the output since FanFlow wrote it? Only the mode tells for sure: an
+    // output put back out of manual mode five passes in a row, although FanFlow sets it again each
+    // pass, belongs to another program (or the BIOS). The value alone proves nothing: many chips
+    // read back a rounded or clamped value, or move their output step by step towards the one
+    // written; FanFlow just writes its value again when it moved, and keeps driving the fan.
     $force = false;
     if (isset($st['written'])) {
       $enable = ff_pwm_enable_get($dir, $ch);
       $now = ff_pwm_get($dir, $ch);
-      if (!isset($st['echo']) && $now !== null) $st['echo'] = $now;
-      $moved = $now !== null && abs($now - $st['echo']) > 3;
-      if ($enable !== 1 || $moved) {
+      if ($enable !== null && $enable !== 1) {
         $st['external'] = ($st['external'] ?? 0) + 1;
         $force = true;
-        if ($st['external'] === 1) ff_log("$id changed outside FanFlow: mode $enable, value $now, written {$st['written']}, read back {$st['echo']}");
+        if ($st['external'] === 1) ff_log("$id put out of manual mode outside FanFlow: mode $enable, value $now, written {$st['written']}");
         if ($st['external'] >= 5) {
           $this->external = true;
           $this->externalInfo = ['fan' => $id, 'enable' => $enable, 'value' => $now, 'written' => $st['written'], 'at' => (int)ff_now()];
@@ -229,7 +227,13 @@ class FanFlow {
         }
       } else {
         $st['external'] = 0;
+        if ($now !== null && abs($now - $st['written']) > 3 && isset($st['echo']) && abs($now - $st['echo']) > 3) {
+          $force = true;
+          if (empty($st['drift'])) ff_log("$id: output moved from {$st['echo']} to $now (written {$st['written']}), written again");
+          $st['drift'] = true;
+        }
       }
+      if ($now !== null) $st['echo'] = $now;
     }
     $current = $st['pct'] ?? (float)ff_pwm_to_pct(ff_pwm_get($dir, $ch) ?? 255);
     if (($st['by'] ?? '') === 'bios') $current = (float)ff_pwm_to_pct(ff_pwm_get($dir, $ch) ?? 255);
@@ -246,9 +250,6 @@ class FanFlow {
     $raw = ff_pct_to_pwm($write);
     if ($force || ($st['written'] ?? -1) !== $raw || ff_pwm_enable_get($dir, $ch) !== 1) {
       ff_pwm_set($dir, $ch, $raw);
-      // The chip's answer to a new value is read next pass, once applied; while in doubt the old
-      // answer stays the reference, so a program that keeps rewriting the output cannot hide.
-      if (empty($st['external'])) unset($st['echo']);
     }
     $st['written'] = $raw;
     $st['pct'] = $pct;

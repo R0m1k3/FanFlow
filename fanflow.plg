@@ -3,7 +3,7 @@
 
 <PLUGIN name="fanflow"
         author="R0m1k3"
-        version="2026.11.28.1316"
+        version="2026.11.30.1136"
         launch="Settings/FanFlow"
         pluginURL="https://raw.githubusercontent.com/R0m1k3/FanFlow/main/fanflow.plg"
         support="https://github.com/R0m1k3/FanFlow/issues"
@@ -11,6 +11,11 @@
         min="7.0.0">
 
 <CHANGES>
+###2026.11.30.1136
+- Fix: the "another program drives the fans" banner could still come back with no other program installed. Some chips move their output step by step towards the value written, which FanFlow took for someone else changing it. Now only an output put back out of manual mode (by the BIOS or a program) counts; a value that moved is simply written again and FanFlow keeps driving the fan.
+- Fix: on the Dashboard (Glacier theme), a long banner stayed on one line and pushed the fan speeds out of the tile. Texts now wrap inside the tile.
+- When a fan is taken back, the banner and the notification say so in one plain sentence.
+
 ###2026.11.28.1316
 - Fix: FanFlow could say "another program drives the fans" with no other program installed, then stop driving them until the settings were saved. Some sensor chips read back a slightly different value than the one written; FanFlow now takes the chip's answer as the reference, writes its value again when in doubt, and only gives up after five passes in a row. Even then it tries again every 5 minutes, and the banner names the fan concerned (details in the system log).
 - Only one copy of the service can run at a time.
@@ -109,7 +114,7 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow-dash.js <<'FANFLOW_EOF'
     if (m === 'detecting' && s.detect) return ['info', t('banner.detecting', { done: s.detect.done, total: s.detect.total || '…' })];
     if (m === 'critical' && s.reason) return ['hot', t('banner.critical', { src: F.sourceName(s.reason.source, s), temp: Math.round(s.reason.temp), limit: s.reason.limit })];
     if (m === 'failsafe') return ['hot', t('banner.failsafe')];
-    if (m === 'readonly' && s.conflicts && s.conflicts.length) return ['warm', t('banner.readonly', { what: F.conflictText(s) })];
+    if (m === 'readonly' && s.conflicts && s.conflicts.length) return ['warm', F.readonlyText(s)];
     if (m === 'bios') return ['info', t('banner.bios')];
     if (m === 'stopped' || m === 'stale') return ['warm', t('banner.stopped')];
     return null;
@@ -248,7 +253,7 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow-settings.js <<'FANFLOW_EO
     if (m === 'detecting') b = ['info', t('banner.detecting', { done: (s.detect || {}).done || 0, total: (s.detect || {}).total || '…' })];
     else if (m === 'critical' && s.reason) b = ['hot', t('banner.critical', { src: F.sourceName(s.reason.source, s), temp: Math.round(s.reason.temp), limit: s.reason.limit })];
     else if (m === 'failsafe') b = ['hot', t('banner.failsafe')];
-    else if (m === 'readonly' && s.conflicts && s.conflicts.length) b = ['warm', t('banner.readonly', { what: F.conflictText(s) })];
+    else if (m === 'readonly' && s.conflicts && s.conflicts.length) b = ['warm', F.readonlyText(s)];
     else if (m === 'bios') b = ['info', t('banner.bios')];
     else if (m === 'stopped' || m === 'stale') b = ['warm', t('banner.stopped')];
     var out = b ? '<div class="ff-banner ff-banner--' + b[0] + '">' + esc(b[1]) + '</div>' : '';
@@ -636,7 +641,10 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow.css <<'FANFLOW_EOF'
 .ff-banner--hot, .ff-note--hot { background: color-mix(in srgb, var(--ff-hot) 11%, transparent); border-color: color-mix(in srgb, var(--ff-hot) 35%, transparent); font-weight: 600; }
 
 /* ---- Dashboard tile ---------------------------------------------------------------------- */
-.ff-tile { padding: 2px 0 4px; text-align: left; }
+.ff-tile { padding: 2px 0 4px; text-align: left; white-space: normal; min-width: 0; max-width: 100%; }
+/* Some themes keep Dashboard cells on one line: long texts wrap inside the tile instead of
+   widening it past its column. */
+.ff-tile .ff-banner, .ff-fan-state, .ff-temp-note { white-space: normal; overflow-wrap: anywhere; }
 
 .ff-temps { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-bottom: 12px; }
 .ff-temp {
@@ -836,7 +844,8 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/i18n.js <<'FANFLOW_EOF'
       'banner.failsafe': 'CPU temperature unreadable: every fan at full speed.',
       'banner.readonly': 'Another program drives the fans ({what}). FanFlow only shows readings.',
       'banner.external': 'a fan was changed outside FanFlow',
-      'banner.externalFan': '{fan} was changed outside FanFlow; FanFlow tries again every 5 minutes, saving the settings takes it back at once',
+      'banner.externalFan': '{fan} taken back by the BIOS or another program',
+      'banner.taken': '{fan} was taken back by the BIOS or another program. FanFlow only shows readings and tries again in 5 minutes, or as soon as you save the settings.',
       'banner.bios': 'FanFlow is switched off: the BIOS drives the fans.',
       'banner.stopped': 'The FanFlow service is not running.',
       'banner.new': 'New fan output(s) found: {n}.', 'banner.missing': '{n} fan(s) no longer found: {list}.',
@@ -877,7 +886,8 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/i18n.js <<'FANFLOW_EOF'
       'banner.failsafe': 'Température CPU illisible : tous les ventilateurs à fond.',
       'banner.readonly': 'Un autre programme pilote les ventilateurs ({what}). FanFlow affiche seulement les mesures.',
       'banner.external': 'un ventilateur a été changé en dehors de FanFlow',
-      'banner.externalFan': '{fan} a été changé en dehors de FanFlow ; nouvel essai toutes les 5 minutes, enregistrer les réglages reprend la main tout de suite',
+      'banner.externalFan': '{fan} repris par le BIOS ou un autre programme',
+      'banner.taken': '{fan} a été repris par le BIOS ou un autre programme. FanFlow affiche seulement les mesures et réessaie dans 5 minutes, ou dès que vous enregistrez les réglages.',
       'banner.bios': 'FanFlow est désactivé : le BIOS pilote les ventilateurs.',
       'banner.stopped': 'Le service FanFlow ne tourne pas.',
       'banner.new': 'Nouvelle(s) sortie(s) de ventilateur trouvée(s) : {n}.', 'banner.missing': '{n} ventilateur(s) introuvable(s) : {list}.',
@@ -937,10 +947,20 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/i18n.js <<'FANFLOW_EOF'
   function conflictText(state) {
     return (state.conflicts || []).map(function (c) {
       if (c !== 'external') return c;
-      var id = (state.external || {}).fan, f = null;
-      (state.fans || []).forEach(function (x) { if (x.id === id) f = x; });
+      var f = takenFan(state);
       return f ? t('banner.externalFan', { fan: fanName(f) }) : t('banner.external');
     }).join(', ');
+  }
+  function takenFan(state) {
+    var id = (state.external || {}).fan, f = null;
+    (state.fans || []).forEach(function (x) { if (x.id === id) f = x; });
+    return f;
+  }
+  // Text of the read-only banner: one fan taken back gets its own sentence.
+  function readonlyText(state) {
+    var c = state.conflicts || [], f = takenFan(state);
+    if (c.length === 1 && c[0] === 'external' && f) return t('banner.taken', { fan: fanName(f) });
+    return t('banner.readonly', { what: conflictText(state) });
   }
   // State of a fan FanFlow does not drive: "running since 14:32", "stopped since 14:40".
   function otherStatus(o) {
@@ -981,7 +1001,7 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/i18n.js <<'FANFLOW_EOF'
       '<polyline points="0,24 ' + line + ' 100,24" class="ff-spark-fill"/><polyline points="' + line + '" class="ff-spark-line"/></svg>';
   }
 
-  window.FanFlow = { t: t, esc: esc, lang: lang, gpuName: gpuName, sourceName: sourceName, fanName: fanName, conflictText: conflictText, otherStatus: otherStatus, heat: heat, limitFor: limitFor, rotor: rotor, sparkline: sparkline,
+  window.FanFlow = { t: t, esc: esc, lang: lang, gpuName: gpuName, sourceName: sourceName, fanName: fanName, conflictText: conflictText, readonlyText: readonlyText, otherStatus: otherStatus, heat: heat, limitFor: limitFor, rotor: rotor, sparkline: sparkline,
     base: '/plugins/fanflow' };
 })();
 FANFLOW_EOF
@@ -1035,7 +1055,7 @@ cat > /usr/local/emhttp/plugins/fanflow/include/lib/common.php <<'FANFLOW_EOF'
 // Every path goes through ff_path(), so the whole plugin runs against a simulated machine when
 // FANFLOW_ROOT points to a folder holding a fake /sys, /var/local/emhttp and /boot (see test/sim).
 
-const FF_VERSION = '2026.11.28.1316';
+const FF_VERSION = '2026.11.30.1136';
 
 function ff_root(): string {
   $root = getenv('FANFLOW_ROOT');
@@ -1724,6 +1744,7 @@ function ff_message(string $key, array $vars = []): string {
       'stall.body' => '{fan} reads 0 rpm while it is asked for {pct} %. Check its cable and that nothing blocks it.',
       'conflict.subject' => 'FanFlow: another program drives the fans',
       'conflict.body' => '{what} changes the fan speeds. FanFlow only shows readings until it stops.',
+      'conflict.external' => 'A program or the BIOS',
       'source.cpu' => 'CPU', 'source.gpu' => 'graphics card', 'source.hdd' => 'hard disk', 'source.ssd' => 'SSD',
     ],
     'fr' => [
@@ -1735,6 +1756,7 @@ function ff_message(string $key, array $vars = []): string {
       'stall.body' => '{fan} affiche 0 tr/min alors qu\'il est commandé à {pct} %. Vérifiez son câble et que rien ne le bloque.',
       'conflict.subject' => 'FanFlow : un autre programme pilote les ventilateurs',
       'conflict.body' => '{what} change la vitesse des ventilateurs. FanFlow se contente d\'afficher les mesures tant qu\'il tourne.',
+      'conflict.external' => 'Un programme ou le BIOS',
       'source.cpu' => 'du CPU', 'source.gpu' => 'de la carte graphique', 'source.hdd' => 'des disques', 'source.ssd' => 'des SSD',
     ],
   ];
@@ -2118,7 +2140,7 @@ class FanFlow {
     $fanIds = array_keys($this->hardware['fans'] ?? []);
 
     if ($this->conflicts) {
-      if ($this->mode !== 'readonly' && $cfg['notify']) ff_notify('conflict', ff_message('conflict.subject'), ff_message('conflict.body', ['what' => implode(', ', $this->conflicts)]));
+      if ($this->mode !== 'readonly' && $cfg['notify']) ff_notify('conflict', ff_message('conflict.subject'), ff_message('conflict.body', ['what' => implode(', ', array_map(fn($c) => $c === 'external' ? ff_message('conflict.external') : $c, $this->conflicts))]));
       $this->mode = 'readonly';
       $this->fans = [];          // hands off: the other program owns the outputs now
     } elseif (!$fanIds) {
@@ -2161,21 +2183,19 @@ class FanFlow {
       $st = ['by' => 'bios', 'pct' => ff_pwm_to_pct(ff_pwm_get($dir, $ch) ?? 0)];
       return;
     }
-    // Did someone else change the output since FanFlow wrote it? Some chips read back another
-    // value than the one written (the real output, rounded or clamped): the first value read after
-    // a write is taken as the chip's answer ('echo'), and only a change from it counts. On every
-    // doubt FanFlow writes its value again; only an output changed back five passes in a row
-    // means another program really drives it.
+    // Did someone else take the output since FanFlow wrote it? Only the mode tells for sure: an
+    // output put back out of manual mode five passes in a row, although FanFlow sets it again each
+    // pass, belongs to another program (or the BIOS). The value alone proves nothing: many chips
+    // read back a rounded or clamped value, or move their output step by step towards the one
+    // written; FanFlow just writes its value again when it moved, and keeps driving the fan.
     $force = false;
     if (isset($st['written'])) {
       $enable = ff_pwm_enable_get($dir, $ch);
       $now = ff_pwm_get($dir, $ch);
-      if (!isset($st['echo']) && $now !== null) $st['echo'] = $now;
-      $moved = $now !== null && abs($now - $st['echo']) > 3;
-      if ($enable !== 1 || $moved) {
+      if ($enable !== null && $enable !== 1) {
         $st['external'] = ($st['external'] ?? 0) + 1;
         $force = true;
-        if ($st['external'] === 1) ff_log("$id changed outside FanFlow: mode $enable, value $now, written {$st['written']}, read back {$st['echo']}");
+        if ($st['external'] === 1) ff_log("$id put out of manual mode outside FanFlow: mode $enable, value $now, written {$st['written']}");
         if ($st['external'] >= 5) {
           $this->external = true;
           $this->externalInfo = ['fan' => $id, 'enable' => $enable, 'value' => $now, 'written' => $st['written'], 'at' => (int)ff_now()];
@@ -2184,7 +2204,13 @@ class FanFlow {
         }
       } else {
         $st['external'] = 0;
+        if ($now !== null && abs($now - $st['written']) > 3 && isset($st['echo']) && abs($now - $st['echo']) > 3) {
+          $force = true;
+          if (empty($st['drift'])) ff_log("$id: output moved from {$st['echo']} to $now (written {$st['written']}), written again");
+          $st['drift'] = true;
+        }
       }
+      if ($now !== null) $st['echo'] = $now;
     }
     $current = $st['pct'] ?? (float)ff_pwm_to_pct(ff_pwm_get($dir, $ch) ?? 255);
     if (($st['by'] ?? '') === 'bios') $current = (float)ff_pwm_to_pct(ff_pwm_get($dir, $ch) ?? 255);
@@ -2201,9 +2227,6 @@ class FanFlow {
     $raw = ff_pct_to_pwm($write);
     if ($force || ($st['written'] ?? -1) !== $raw || ff_pwm_enable_get($dir, $ch) !== 1) {
       ff_pwm_set($dir, $ch, $raw);
-      // The chip's answer to a new value is read next pass, once applied; while in doubt the old
-      // answer stays the reference, so a program that keeps rewriting the output cannot hide.
-      if (empty($st['external'])) unset($st['echo']);
     }
     $st['written'] = $raw;
     $st['pct'] = $pct;
@@ -2422,7 +2445,7 @@ chmod 755 /usr/local/emhttp/plugins/fanflow/scripts/rc.fanflow
 cp /usr/local/emhttp/plugins/fanflow/scripts/rc.fanflow /etc/rc.d/rc.fanflow && chmod 755 /etc/rc.d/rc.fanflow
 /etc/rc.d/rc.fanflow start
 echo ""
-echo "FanFlow 2026.11.28.1316 is installed."
+echo "FanFlow 2026.11.30.1136 is installed."
 echo "The first start detects the fans: each one speeds up to full for a few seconds."
 echo "Settings: Settings > User Utilities > FanFlow. Dashboard: the FanFlow tile."
 echo ""

@@ -18,6 +18,7 @@ function ff_message(string $key, array $vars = []): string {
       'stall.body' => '{fan} reads 0 rpm while it is asked for {pct} %. Check its cable and that nothing blocks it.',
       'conflict.subject' => 'FanFlow: another program drives the fans',
       'conflict.body' => '{what} changes the fan speeds. FanFlow only shows readings until it stops.',
+      'conflict.external' => 'A program or the BIOS',
       'source.cpu' => 'CPU', 'source.gpu' => 'graphics card', 'source.hdd' => 'hard disk', 'source.ssd' => 'SSD',
     ],
     'fr' => [
@@ -29,6 +30,7 @@ function ff_message(string $key, array $vars = []): string {
       'stall.body' => '{fan} affiche 0 tr/min alors qu\'il est commandé à {pct} %. Vérifiez son câble et que rien ne le bloque.',
       'conflict.subject' => 'FanFlow : un autre programme pilote les ventilateurs',
       'conflict.body' => '{what} change la vitesse des ventilateurs. FanFlow se contente d\'afficher les mesures tant qu\'il tourne.',
+      'conflict.external' => 'Un programme ou le BIOS',
       'source.cpu' => 'du CPU', 'source.gpu' => 'de la carte graphique', 'source.hdd' => 'des disques', 'source.ssd' => 'des SSD',
     ],
   ];

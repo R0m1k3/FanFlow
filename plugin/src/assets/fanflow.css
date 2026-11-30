@@ -46,7 +46,10 @@
 .ff-banner--hot, .ff-note--hot { background: color-mix(in srgb, var(--ff-hot) 11%, transparent); border-color: color-mix(in srgb, var(--ff-hot) 35%, transparent); font-weight: 600; }
 
 /* ---- Dashboard tile ---------------------------------------------------------------------- */
-.ff-tile { padding: 2px 0 4px; text-align: left; }
+.ff-tile { padding: 2px 0 4px; text-align: left; white-space: normal; min-width: 0; max-width: 100%; }
+/* Some themes keep Dashboard cells on one line: long texts wrap inside the tile instead of
+   widening it past its column. */
+.ff-tile .ff-banner, .ff-fan-state, .ff-temp-note { white-space: normal; overflow-wrap: anywhere; }
 
 .ff-temps { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-bottom: 12px; }
 .ff-temp {
