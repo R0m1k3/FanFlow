@@ -1,4 +1,12 @@
 ###@@VERSION@@
+- Smoother Dashboard: the tile used to be rebuilt from scratch every 3 seconds, which made the fan icons jump and the Dashboard stutter. It is now built once; each reading only changes the numbers, bars and curves that moved.
+- Fan icons change speed without jumping back to their starting position, and stop while the tile is off screen or the tab is hidden. No reading is requested then either.
+- The tile shows its last reading at once when the Dashboard opens, instead of appearing a moment later and pushing the tiles below it.
+- If the service stops answering, the last readings stay on screen, greyed, instead of disappearing.
+- Look: five or six temperatures wrap in even rows, new fan icon, bars and gauges that glide, speeds that no longer shift the bars when they cross 1000 rpm.
+- Settings: dragging a curve point is lighter and shows its temperature and speed while you hold it; clearer hover and keyboard focus on fields and buttons; the bar at the bottom is outlined when changes wait to be applied.
+
+###2026.11.30.1136
 - Fix: the "another program drives the fans" banner could still come back with no other program installed. Some chips move their output step by step towards the value written, which FanFlow took for someone else changing it. Now only an output put back out of manual mode (by the BIOS or a program) counts; a value that moved is simply written again and FanFlow keeps driving the fan.
 - Fix: on the Dashboard (Glacier theme), a long banner stayed on one line and pushed the fan speeds out of the tile. Texts now wrap inside the tile.
 - When a fan is taken back, the banner and the notification say so in one plain sentence.

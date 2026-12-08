@@ -3,7 +3,7 @@
 
 <PLUGIN name="fanflow"
         author="R0m1k3"
-        version="2026.11.30.1136"
+        version="2026.12.08.0908"
         launch="Settings/FanFlow"
         pluginURL="https://raw.githubusercontent.com/R0m1k3/FanFlow/main/fanflow.plg"
         support="https://github.com/R0m1k3/FanFlow/issues"
@@ -11,6 +11,14 @@
         min="7.0.0">
 
 <CHANGES>
+###2026.12.08.0908
+- Smoother Dashboard: the tile used to be rebuilt from scratch every 3 seconds, which made the fan icons jump and the Dashboard stutter. It is now built once; each reading only changes the numbers, bars and curves that moved.
+- Fan icons change speed without jumping back to their starting position, and stop while the tile is off screen or the tab is hidden. No reading is requested then either.
+- The tile shows its last reading at once when the Dashboard opens, instead of appearing a moment later and pushing the tiles below it.
+- If the service stops answering, the last readings stay on screen, greyed, instead of disappearing.
+- Look: five or six temperatures wrap in even rows, new fan icon, bars and gauges that glide, speeds that no longer shift the bars when they cross 1000 rpm.
+- Settings: dragging a curve point is lighter and shows its temperature and speed while you hold it; clearer hover and keyboard focus on fields and buttons; the bar at the bottom is outlined when changes wait to be applied.
+
 ###2026.11.30.1136
 - Fix: the "another program drives the fans" banner could still come back with no other program installed. Some chips move their output step by step towards the value written, which FanFlow took for someone else changing it. Now only an output put back out of manual mode (by the BIOS or a program) counts; a value that moved is simply written again and FanFlow keeps driving the fan.
 - Fix: on the Dashboard (Glacier theme), a long banner stayed on one line and pushed the fan speeds out of the tile. Texts now wrap inside the tile.
@@ -100,14 +108,43 @@ EOT;
 FANFLOW_EOF
 cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow-dash.js <<'FANFLOW_EOF'
 /* FanFlow - Dashboard tile: temperatures with their last ten minutes, every fan with its speed.
-   Reads /plugins/fanflow/include/status.php every 3 seconds while the page is visible. */
+   Reads /plugins/fanflow/include/status.php every 3 seconds while the tile is on screen. The tile
+   is built once; each reading then only touches the texts, bars and curves that changed, so the
+   Dashboard is not laid out again and the rotors keep turning without a jump. */
 (function () {
   'use strict';
   var F = window.FanFlow, t = F.t, esc = F.esc;
   var box = document.getElementById('fanflow-tile');
   if (!box) return;
   var sub = document.getElementById('fanflow-tile-sub');
-  var timer = null;
+  var EVERY = 3000, KEY = 'fanflow.status';
+
+  // --- small DOM helpers ----------------------------------------------------------------------
+  function el(html) { var d = document.createElement('div'); d.innerHTML = html; return d.firstChild; }
+  // Writes only what changed: an untouched node costs the browser nothing.
+  function text(node, v) { v = String(v); if (node._ffT !== v) { node._ffT = v; node.textContent = v; } }
+  function html(node, v) { if (node._ffH !== v) { node._ffH = v; node.innerHTML = v; } }
+  function attr(node, name, v) { if (node.getAttribute(name) !== v) node.setAttribute(name, v); }
+  function cls(node, v) { if (node.className !== v) node.className = v; }
+  function fill(bar, pct) { var v = 'translateX(' + (Math.max(0, Math.min(100, pct)) - 100).toFixed(1) + '%)'; if (bar._ffW !== v) { bar._ffW = v; bar.style.transform = v; } }
+  // Keeps the children of a list in step with the rows of a reading, reusing the nodes it has.
+  function sync(list, rows, make, update) {
+    var map = list._ffRows || (list._ffRows = {}), seen = {};
+    rows.forEach(function (r, i) {
+      var node = map[r.key] || (map[r.key] = make(r));
+      seen[r.key] = 1;
+      if (list.children[i] !== node) list.insertBefore(node, list.children[i] || null);
+      update(node, r);
+    });
+    Object.keys(map).forEach(function (k) { if (!seen[k]) { map[k].remove(); delete map[k]; } });
+    attr(list, 'data-n', String(rows.length));
+    list.hidden = !rows.length;
+  }
+
+  // --- the tile, built once -------------------------------------------------------------------
+  box.innerHTML = '<div class="ff-banner" hidden></div><div class="ff-temps" hidden></div>' +
+    '<p class="ff-empty" hidden></p><div class="ff-fans" hidden></div><div class="ff-fans ff-fans--others" hidden></div>';
+  var ui = { banner: box.children[0], temps: box.children[1], empty: box.children[2], fans: box.children[3], others: box.children[4] };
 
   function banner(s) {
     var m = s.mode;
@@ -120,78 +157,132 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow-dash.js <<'FANFLOW_EOF'
     return null;
   }
 
-  function temps(s) {
-    var rows = [];
-    var h = (s.history && s.history.temps) || {};
-    var tt = s.temps || {};
-    var crit = s.critical || {};
+  function tempRows(s) {
+    var rows = [], tt = s.temps || {}, d = s.disks || {};
     rows.push({ key: 'cpu', label: t('src.cpu'), temp: tt.cpu });
     (s.gpus || []).forEach(function (g) { rows.push({ key: g.id, label: F.gpuName(g), temp: tt[g.id] }); });
-    var d = s.disks || {};
     if (d.hdd) rows.push({ key: 'hdd', label: t('src.hdd'), temp: tt.hdd, note: tt.hdd == null ? t('allAsleep') : (d.asleep ? t('asleep', { n: d.asleep }) : '') });
     if (d.ssd) rows.push({ key: 'ssd', label: t('src.ssd'), temp: tt.ssd });
-    return '<div class="ff-temps">' + rows.map(function (r) {
-      var limit = F.limitFor(r.key, crit);
-      var lvl = F.heat(r.temp, limit);
-      var pct = r.temp == null || !limit ? 0 : Math.max(4, Math.min(100, r.temp / limit * 100));
-      return '<div class="ff-temp ff-heat--' + lvl + '">' +
-        '<div class="ff-temp-head"><span class="ff-temp-label" title="' + esc(r.label) + '">' + esc(r.label) + '</span>' +
-        '<span class="ff-temp-value">' + (r.temp == null ? '<span class="ff-muted">–</span>' : Math.round(r.temp) + '<small>°C</small>') + '</span></div>' +
-        F.sparkline(h[r.key]) +
-        '<div class="ff-gauge" title="' + (limit ? limit + ' °C' : '') + '"><i style="width:' + pct.toFixed(0) + '%"></i></div>' +
-        (r.note ? '<div class="ff-temp-note">' + esc(r.note) + '</div>' : '') +
-        '</div>';
-    }).join('') + '</div>';
+    return rows;
+  }
+  function makeTemp() {
+    var n = el('<div class="ff-temp"><div class="ff-temp-head"><span class="ff-temp-label"></span><span class="ff-temp-value"><span></span><small>°C</small></span></div>' +
+      '<svg class="ff-spark" viewBox="0 0 100 24" preserveAspectRatio="none" aria-hidden="true"><polyline class="ff-spark-fill"/><polyline class="ff-spark-line"/></svg>' +
+      '<div class="ff-gauge"><i></i></div><div class="ff-temp-note" hidden></div></div>');
+    n._ff = { label: n.querySelector('.ff-temp-label'), value: n.querySelector('.ff-temp-value span'), unit: n.querySelector('.ff-temp-value small'), area: n.querySelector('.ff-spark-fill'),
+      line: n.querySelector('.ff-spark-line'), gauge: n.querySelector('.ff-gauge'), bar: n.querySelector('.ff-gauge i'), note: n.querySelector('.ff-temp-note') };
+    return n;
+  }
+  function tempUpdater(s) {
+    var h = (s.history && s.history.temps) || {}, crit = s.critical || {};
+    return function (n, r) {
+      var p = n._ff, limit = F.limitFor(r.key, crit), sp = F.sparkPoints(h[r.key]);
+      cls(n, 'ff-temp ff-heat--' + F.heat(r.temp, limit));
+      text(p.label, r.label); attr(p.label, 'title', r.label);
+      text(p.value, r.temp == null ? '–' : Math.round(r.temp)); p.unit.hidden = r.temp == null;
+      attr(p.area, 'points', sp.area); attr(p.line, 'points', sp.line);
+      attr(p.gauge, 'title', limit ? limit + ' °C' : '');
+      fill(p.bar, r.temp == null || !limit ? 0 : Math.max(4, r.temp / limit * 100));
+      text(p.note, r.note || ''); p.note.hidden = !r.note;
+    };
   }
 
-  function fans(s) {
-    if (!s.fans || !s.fans.length) return '<p class="ff-empty">' + esc(t('tile.noFans')) + '</p>';
-    return '<div class="ff-fans">' + s.fans.map(function (f) {
-      var by = f.by ? F.sourceName(f.by, s) : '';
-      var pct = f.pct == null ? 0 : f.pct;
-      return '<div class="ff-fan' + (f.stalled ? ' ff-fan--stalled' : '') + '">' + F.rotor(f.rpm || 0) +
-        '<div class="ff-fan-main"><div class="ff-fan-name"><span>' + esc(F.fanName(f)) + '</span>' +
-        (f.stalled ? '<span class="ff-tag ff-tag--hot">' + esc(t('stalled')) + '</span>' : (by ? '<span class="ff-tag" title="' + esc(t('drivenBy', { src: by })) + '">' + esc(by) + '</span>' : '')) + '</div>' +
-        '<div class="ff-bar"><i style="width:' + pct + '%"></i></div></div>' +
-        '<div class="ff-fan-num"><b>' + (f.rpm == null ? '–' : f.rpm) + '</b><span>' + esc(t('rpm')) + '</span><em>' + (f.pct == null ? '' : Math.round(f.pct) + ' %') + '</em></div>' +
-        '</div>';
-    }).join('') + '</div>';
+  function makeFan(r) {
+    var n = el('<div class="ff-fan">' + F.rotor(0) + '<div class="ff-fan-main"><div class="ff-fan-name"><span></span><span class="ff-tag"></span></div>' +
+      (r.other ? '<div class="ff-fan-state"></div>' : '<div class="ff-bar"><i></i></div>') + '</div>' +
+      '<div class="ff-fan-num"><b></b><span>' + esc(t('rpm')) + '</span><em></em></div></div>');
+    n._ff = { rotor: n.firstChild, name: n.querySelector('.ff-fan-name span'), tag: n.querySelector('.ff-tag'), bar: n.querySelector('.ff-bar i'),
+      state: n.querySelector('.ff-fan-state'), rpm: n.querySelector('.ff-fan-num b'), pct: n.querySelector('.ff-fan-num em') };
+    n._ff.rotor._ffHeld = !visible;
+    return n;
   }
-
-  function others(s) {
-    var list = s.otherFans || [];
-    if (!list.length) return '';
-    return '<div class="ff-fans ff-fans--others">' + list.map(function (o) {
-      var on = o.on != null ? o.on : o.rpm > 0;
-      return '<div class="ff-fan ff-fan--other' + (on ? '' : ' ff-fan--off') + '">' + F.rotor(o.rpm || 0) +
-        '<div class="ff-fan-main"><div class="ff-fan-name"><span>' + esc(F.fanName({ id: o.tach })) + '</span>' +
-        '<span class="ff-tag" title="' + esc(t('other.tip')) + '">' + esc(t('other.tag')) + '</span></div>' +
-        '<div class="ff-fan-state">' + esc(F.otherStatus(o)) + '</div></div>' +
-        '<div class="ff-fan-num"><b>' + (o.rpm == null ? '–' : o.rpm) + '</b><span>' + esc(t('rpm')) + '</span></div>' +
-        '</div>';
-    }).join('') + '</div>';
+  function fanUpdater(s) {
+    return function (n, r) {
+      var p = n._ff, f = r.fan;
+      if (r.other) {
+        var on = f.on != null ? f.on : f.rpm > 0;
+        cls(n, 'ff-fan ff-fan--other' + (on ? '' : ' ff-fan--off'));
+        text(p.name, F.fanName({ id: f.tach }));
+        cls(p.tag, 'ff-tag'); text(p.tag, t('other.tag')); attr(p.tag, 'title', t('other.tip')); p.tag.hidden = false;
+        text(p.state, F.otherStatus(f));
+        text(p.pct, '');
+      } else {
+        var by = f.by ? F.sourceName(f.by, s) : '';
+        cls(n, 'ff-fan' + (f.stalled ? ' ff-fan--stalled' : ''));
+        text(p.name, F.fanName(f));
+        cls(p.tag, 'ff-tag' + (f.stalled ? ' ff-tag--hot' : ''));
+        text(p.tag, f.stalled ? t('stalled') : by); attr(p.tag, 'title', f.stalled || !by ? '' : t('drivenBy', { src: by }));
+        p.tag.hidden = !f.stalled && !by;
+        fill(p.bar, f.pct == null ? 0 : f.pct);
+        text(p.pct, f.pct == null ? '' : Math.round(f.pct) + ' %');
+      }
+      text(p.rpm, f.rpm == null ? '–' : f.rpm);
+      F.spin(p.rotor, f.rpm || 0);
+    };
   }
 
   function render(s) {
-    var b = banner(s);
-    var mode = s.mode || 'stopped';
-    if (sub) sub.innerHTML = '<span class="ff-pill ff-pill--' + esc(mode) + '">' + esc(t('mode.' + mode)) + '</span>' +
-      (mode === 'auto' ? '<span class="ff-sub-text">' + esc(t('preset.' + (s.preset || 'balanced'))) + '</span>' : '');
-    box.innerHTML = (b ? '<div class="ff-banner ff-banner--' + b[0] + '">' + esc(b[1]) + '</div>' : '') + temps(s) + fans(s) + others(s);
+    var b = banner(s), mode = s.mode || 'stopped';
+    if (sub) html(sub, '<span class="ff-pill ff-pill--' + esc(mode) + '">' + esc(t('mode.' + mode)) + '</span>' +
+      (mode === 'auto' ? '<span class="ff-sub-text">' + esc(t('preset.' + (s.preset || 'balanced'))) + '</span>' : ''));
+    cls(ui.banner, 'ff-banner' + (b ? ' ff-banner--' + b[0] : '')); text(ui.banner, b ? b[1] : ''); ui.banner.hidden = !b;
+    sync(ui.temps, s.temps || s.fans ? tempRows(s) : [], makeTemp, tempUpdater(s));
+    var fans = (s.fans || []).map(function (f) { return { key: f.id, fan: f }; });
+    sync(ui.fans, fans, makeFan, fanUpdater(s));
+    sync(ui.others, (s.otherFans || []).map(function (o) { return { key: o.tach, fan: o, other: true }; }), makeFan, fanUpdater(s));
+    text(ui.empty, t('tile.noFans')); ui.empty.hidden = fans.length > 0 || !s.temps;
+    box.classList.toggle('ff-tile--stale', mode === 'stale' && !!last);
   }
 
+  // --- readings -------------------------------------------------------------------------------
+  var last = null, lastText = '', timer = null, busy = false, misses = 0, visible = true;
+  function show(body) {
+    if (body === lastText) return; // nothing moved since the last reading
+    var s;
+    try { s = JSON.parse(body); } catch (e) { failed(); return; }
+    lastText = body; last = s; misses = 0;
+    render(s);
+    try { localStorage.setItem(KEY, body); } catch (e) {}
+  }
+  function failed() {
+    // One missed reading is a hiccup; after two the tile says so and greys what it last knew.
+    if (++misses < 2) return;
+    lastText = '';
+    var s = {}; Object.keys(last || {}).forEach(function (k) { s[k] = last[k]; });
+    s.mode = 'stale';
+    render(s);
+  }
   function load() {
-    fetch(F.base + '/include/status.php', { credentials: 'same-origin', cache: 'no-store' })
-      .then(function (r) { return r.json(); })
-      .then(render)
-      .catch(function () { render({ mode: 'stale' }); });
+    if (busy) return; // a slow answer is not doubled by the next tick
+    busy = true;
+    var ctl = window.AbortController ? new AbortController() : null;
+    var kill = setTimeout(function () { if (ctl) ctl.abort(); }, 8000);
+    fetch(F.base + '/include/status.php', { credentials: 'same-origin', cache: 'no-store', signal: ctl ? ctl.signal : undefined })
+      .then(function (r) { if (!r.ok) throw new Error(r.status); return r.text(); })
+      .then(function (body) { clearTimeout(kill); busy = false; show(body); }, function () { clearTimeout(kill); busy = false; failed(); });
   }
   function schedule() {
-    clearInterval(timer);
-    if (!document.hidden) { load(); timer = setInterval(load, 3000); }
+    var run = visible && !document.hidden;
+    clearInterval(timer); timer = null;
+    F.hold(box, !run);
+    if (run) { load(); timer = setInterval(load, EVERY); }
   }
+
+  // What the tile showed last time is drawn at once, so the Dashboard does not jump when the
+  // first reading arrives.
+  try {
+    var kept = localStorage.getItem(KEY);
+    if (kept) { last = JSON.parse(kept); render(last); }
+  } catch (e) {}
+
   document.addEventListener('visibilitychange', schedule);
-  schedule();
+  load(); // once wherever the tile is, so it is already drawn when it scrolls into view
+  if (window.IntersectionObserver) {
+    new IntersectionObserver(function (entries) {
+      visible = entries[entries.length - 1].isIntersecting;
+      schedule();
+    }, { rootMargin: '200px' }).observe(box);
+  } else schedule();
 })();
 FANFLOW_EOF
 cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow-settings.js <<'FANFLOW_EOF'
@@ -365,11 +456,17 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow-settings.js <<'FANFLOW_EO
   function sx(temp) { return PL + (temp - X0) / (X1 - X0) * (W - PL - PR); }
   function sy(pct) { return PT + (1 - pct / 100) * (H - PT - PB); }
 
+  // The frame of a curve editor (grid and axes) is drawn once; what moves (the curve, its points,
+  // the current temperature) lives in one group that is redrawn alone.
   function curveSvg(id) {
-    var f = cfg.fans[id], src = sel[id], pts = f.curves[src] || [];
     var g = '';
     for (var x = X0; x <= X1; x += 10) g += '<line class="ff-grid" x1="' + sx(x) + '" x2="' + sx(x) + '" y1="' + PT + '" y2="' + (H - PB) + '"/><text class="ff-axis" x="' + sx(x) + '" y="' + (H - 8) + '" text-anchor="middle">' + x + '°</text>';
     for (var y = 0; y <= 100; y += 25) g += '<line class="ff-grid" x1="' + PL + '" x2="' + (W - PR) + '" y1="' + sy(y) + '" y2="' + sy(y) + '"/><text class="ff-axis" x="' + (PL - 6) + '" y="' + (sy(y) + 4) + '" text-anchor="end">' + y + '%</text>';
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" class="ff-svg" role="img" aria-label="' + esc(sourceLabel(sel[id])) + '">' + g + '<g class="ff-dyn">' + curveDyn(id) + '</g></svg>';
+  }
+  function curveDyn(id) {
+    var f = cfg.fans[id], src = sel[id], pts = f.curves[src] || [];
+    var g = '';
     if (f.min > 0) g += '<rect class="ff-floor" x="' + PL + '" y="' + sy(f.min) + '" width="' + (W - PL - PR) + '" height="' + (sy(0) - sy(f.min)) + '"/>';
     var line = '';
     if (pts.length) {
@@ -385,11 +482,17 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow-settings.js <<'FANFLOW_EO
         '<circle class="ff-now-dot" cx="' + cx + '" cy="' + sy(v) + '" r="4"/>' +
         '<text class="ff-now-text" x="' + Math.min(cx + 6, W - PR - 120) + '" y="' + (PT + 12) + '">' + esc(t('set.now', { t: Math.round(now), p: Math.round(v) })) + '</text>';
     }
+    var held = dragging && dragging.id === id ? dragging.i : -1;
     pts.forEach(function (p, i) {
-      g += '<g class="ff-pt" data-i="' + i + '"><circle class="ff-pt-hit" cx="' + sx(p[0]) + '" cy="' + sy(p[1]) + '" r="13"/><circle class="ff-pt-dot" cx="' + sx(p[0]) + '" cy="' + sy(p[1]) + '" r="6"/>' +
+      g += '<g class="ff-pt' + (i === held ? ' ff-pt--held' : '') + '" data-i="' + i + '"><circle class="ff-pt-hit" cx="' + sx(p[0]) + '" cy="' + sy(p[1]) + '" r="13"/><circle class="ff-pt-dot" cx="' + sx(p[0]) + '" cy="' + sy(p[1]) + '" r="6"/>' +
         '<title>' + p[0] + ' °C → ' + p[1] + ' %</title></g>';
     });
-    return '<svg viewBox="0 0 ' + W + ' ' + H + '" class="ff-svg" role="img" aria-label="' + esc(sourceLabel(src)) + '">' + g + '</svg>';
+    // While a point is held, its values follow it.
+    if (held >= 0 && pts[held]) {
+      var hp = pts[held], right = sx(hp[0]) > W - PR - 96, low = sy(hp[1]) < PT + 26;
+      g += '<text class="ff-pt-tip" x="' + (sx(hp[0]) + (right ? -12 : 12)) + '" y="' + (sy(hp[1]) + (low ? 20 : -12)) + '" text-anchor="' + (right ? 'end' : 'start') + '">' + hp[0] + ' °C → ' + hp[1] + ' %</text>';
+    }
+    return g;
   }
 
   function curveValue(points, temp) {
@@ -425,11 +528,20 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow-settings.js <<'FANFLOW_EO
     if (!data) { root.innerHTML = '<p class="ff-muted">' + esc(t('set.loading')) + '</p>'; return; }
     var fanIds = Object.keys(cfg.fans).filter(function (id) { return data.hardware && data.hardware.fans && data.hardware.fans[id]; });
     root.innerHTML = '<div data-banner>' + bannerHtml(live || data) + '</div>' + hardwareHtml() +
-      (fanIds.length ? generalHtml() : '') + fanIds.map(fanHtml).join('') + otherHtml() + (fanIds.length ? '<div data-actions>' + actionsHtml() + '</div>' : '');
+      (fanIds.length ? generalHtml() : '') + fanIds.map(fanHtml).join('') + '<div data-other>' + otherHtml() + '</div>' + (fanIds.length ? '<div data-actions>' + actionsHtml() + '</div>' : '');
+    spinAll();
   }
+  // Rotors of the fan cards, turning at the speed last read.
+  function spinAll() {
+    Array.prototype.forEach.call(root.querySelectorAll('.ff-fancard'), function (card) {
+      F.spin(card.querySelector('.ff-rotor'), liveFan(card.getAttribute('data-fan')).rpm || 0);
+    });
+  }
+  // Replaces the content of a box only when it differs from what is shown.
+  function put(box, html) { if (box && box._ffH !== html) { box._ffH = html; box.innerHTML = html; } }
   function renderActions() {
     var box = root.querySelector('[data-actions]');
-    if (box) box.innerHTML = actionsHtml();
+    put(box, actionsHtml());
   }
   function renderFan(id) {
     var el = root.querySelector('.ff-fancard[data-fan="' + cssEsc(id) + '"]');
@@ -437,10 +549,11 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow-settings.js <<'FANFLOW_EO
     var tmp = document.createElement('div');
     tmp.innerHTML = fanHtml(id);
     el.replaceWith(tmp.firstChild);
+    spinAll();
   }
   function renderEditor(id) {
-    var el = root.querySelector('[data-editor="' + cssEsc(id) + '"]');
-    if (el) el.innerHTML = curveSvg(id);
+    var dyn = root.querySelector('[data-editor="' + cssEsc(id) + '"] .ff-dyn');
+    if (dyn) dyn.innerHTML = curveDyn(id);
   }
   function cssEsc(s) { return window.CSS && CSS.escape ? CSS.escape(s) : s.replace(/["\\]/g, '\\$&'); }
   function changed(id) { message = null; if (id) renderFan(id); renderActions(); }
@@ -508,31 +621,59 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow-settings.js <<'FANFLOW_EO
     var g = e.target.closest('.ff-pt');
     if (!g) return;
     var svg = g.ownerSVGElement, id = fanOf(svg);
-    dragging = { id: id, i: Number(g.getAttribute('data-i')), svg: svg };
+    // Nothing is redrawn before the pointer really moves: a double-click must find the same
+    // elements at its second click.
+    dragging = { id: id, i: Number(g.getAttribute('data-i')), svg: svg, at: null, frame: 0, moved: false };
     svg.setPointerCapture(e.pointerId);
+    svg.classList.add('ff-svg--drag');
+    g.classList.add('ff-pt--held');
     e.preventDefault();
   });
+  // The pointer can report many moves per frame: the last one is drawn, once per frame.
+  function dragFrame() {
+    var d = dragging;
+    if (!d) return;
+    d.frame = 0;
+    var pts = cfg.fans[d.id].curves[sel[d.id]], i = d.i, p = d.at;
+    var lo = i > 0 ? pts[i - 1][0] + 1 : 0, hi = i < pts.length - 1 ? pts[i + 1][0] - 1 : 110;
+    var next = [Math.max(lo, Math.min(hi, p[0])), p[1]];
+    if (next[0] === pts[i][0] && next[1] === pts[i][1]) return;
+    pts[i] = next;
+    d.moved = true;
+    markCustom();
+    renderEditor(d.id);
+  }
   root.addEventListener('pointermove', function (e) {
     if (!dragging) return;
-    var pts = cfg.fans[dragging.id].curves[sel[dragging.id]], i = dragging.i;
-    var p = svgPoint(dragging.svg, e);
-    var lo = i > 0 ? pts[i - 1][0] + 1 : 0, hi = i < pts.length - 1 ? pts[i + 1][0] - 1 : 110;
-    pts[i] = [Math.max(lo, Math.min(hi, p[0])), p[1]];
-    markCustom();
-    var svg = dragging.svg, wrap = svg.parentNode;
-    wrap.innerHTML = curveSvg(dragging.id);
-    dragging.svg = wrap.querySelector('svg');
-    dragging.svg.setPointerCapture(e.pointerId);
+    dragging.at = svgPoint(dragging.svg, e);
+    if (!dragging.frame) dragging.frame = requestAnimationFrame(dragFrame);
   });
-  root.addEventListener('pointerup', function () { if (dragging) { dragging = null; message = null; renderActions(); } });
+  function drop() {
+    var d = dragging;
+    if (!d) return;
+    if (d.frame) { cancelAnimationFrame(d.frame); dragFrame(); }
+    dragging = null;
+    d.svg.classList.remove('ff-svg--drag');
+    var held = d.svg.querySelector('.ff-pt--held');
+    if (d.moved) renderEditor(d.id); else if (held) held.classList.remove('ff-pt--held');
+    message = null; renderActions();
+  }
+  root.addEventListener('pointerup', drop);
+  root.addEventListener('pointercancel', drop);
   root.addEventListener('dblclick', function (e) {
     var svg = e.target.closest('.ff-svg');
     if (!svg) return;
     var id = fanOf(svg), pts = cfg.fans[id].curves[sel[id]];
-    var g = e.target.closest('.ff-pt');
-    if (g) { if (pts.length > 2) pts.splice(Number(g.getAttribute('data-i')), 1); }
+    // The point under the pointer is found by position: a press redraws the points, so the
+    // element that was clicked may no longer be the one in the page.
+    var p = svgPoint(svg, e), hit = -1;
+    var m = svg.getScreenCTM(), k = m ? m.a : 1;
+    pts.forEach(function (q, i) {
+      var dx = (sx(q[0]) - sx(p[0])) * k, dy = (sy(q[1]) - sy(p[1])) * k;
+      if (hit < 0 && dx * dx + dy * dy <= 15 * 15) hit = i;
+    });
+    if (hit >= 0) { if (pts.length > 2) pts.splice(hit, 1); }
     else {
-      var p = svgPoint(svg, e);
       if (pts.some(function (q) { return q[0] === p[0]; }) || pts.length >= 12) return;
       pts.push(p); pts.sort(function (a, b) { return a[0] - b[0]; });
     }
@@ -573,17 +714,17 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow-settings.js <<'FANFLOW_EO
       live = s; lastMode = s.mode;
       // Detection over: the hardware and the default settings may have changed.
       if (was === 'detecting' && s.mode !== 'detecting' && !dirty()) { loadFull(); return; }
-      var bn = root.querySelector('[data-banner]');
-      if (bn) bn.innerHTML = bannerHtml(s);
+      put(root.querySelector('[data-banner]'), bannerHtml(s));
+      put(root.querySelector('[data-other]'), otherHtml());
       (s.fans || []).forEach(function (f) {
         var el = root.querySelector('[data-live="' + cssEsc(f.id) + '"]');
-        if (el) el.textContent = liveText(f);
-        var card = root.querySelector('.ff-fancard[data-fan="' + cssEsc(f.id) + '"] .ff-card-head .ff-rotor');
-        if (card) { var tmp = document.createElement('div'); tmp.innerHTML = F.rotor(f.rpm || 0, 'ff-rotor--lg'); card.replaceWith(tmp.firstChild); }
+        var txt = liveText(f);
+        if (el && el.textContent !== txt) el.textContent = txt;
         // Redraw a curve only when the temperature it shows moved (keeps hover and double-clicks).
         var now = cfg.fans[f.id] ? (s.temps || {})[sel[f.id]] : undefined;
         if (!dragging && now !== undefined && drawn[f.id] !== now) { drawn[f.id] = now; renderEditor(f.id); }
       });
+      spinAll();
     }).catch(function () {});
   }
 
@@ -609,12 +750,15 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow.css <<'FANFLOW_EOF'
   --ff-info: #3a7bd5;
   --ff-r: var(--gl-r-md, 10px);
   --ff-r-sm: 7px;
+  --ff-ease: cubic-bezier(.16, 1, .3, 1);
   font-variant-numeric: tabular-nums;
   line-height: 1.35;
   box-sizing: border-box;
 }
 .ff *, .ff *::before, .ff *::after { box-sizing: inherit; }
 .ff-muted { color: var(--ff-muted); }
+.ff [hidden] { display: none !important; }
+.ff ::selection { background: color-mix(in srgb, var(--ff-accent) 28%, transparent); }
 
 /* Header line of the tile, under the title */
 .ff-sub { display: inline-flex; align-items: center; gap: 6px; margin-top: 2px; }
@@ -642,35 +786,45 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow.css <<'FANFLOW_EOF'
 
 /* ---- Dashboard tile ---------------------------------------------------------------------- */
 .ff-tile { padding: 2px 0 4px; text-align: left; white-space: normal; min-width: 0; max-width: 100%; }
+/* The service stopped answering: the last readings stay, greyed. */
+.ff-tile .ff-temps, .ff-tile .ff-fans { transition: opacity .3s; }
+.ff-tile--stale .ff-temps, .ff-tile--stale .ff-fans { opacity: .5; }
 /* Some themes keep Dashboard cells on one line: long texts wrap inside the tile instead of
    widening it past its column. */
 .ff-tile .ff-banner, .ff-fan-state, .ff-temp-note { white-space: normal; overflow-wrap: anywhere; }
 
-.ff-temps { display: grid; grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; margin-bottom: 12px; }
+/* Temperatures share the width and wrap in even rows: five or six of them that do not fit on one
+   line go three by three instead of leaving one alone on the last row. */
+.ff-temps { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
 .ff-temp {
   --ff-heat: var(--ff-muted);
-  padding: 8px 10px 9px; border-radius: var(--ff-r-sm); background: var(--ff-soft);
-  border: 1px solid var(--ff-line); min-width: 0;
+  flex: 1 1 104px; padding: 8px 10px 9px; border-radius: var(--ff-r-sm); background: var(--ff-soft);
+  border: 1px solid var(--ff-line); min-width: 0; contain: layout style;
 }
+.ff-temps[data-n="5"] .ff-temp { flex-basis: max(104px, min(30%, (552px - 100%) * 999)); }
+.ff-temps[data-n="6"] .ff-temp { flex-basis: max(104px, min(30%, (664px - 100%) * 999)); }
 .ff-heat--cool { --ff-heat: var(--ff-cool); }
 .ff-heat--warm { --ff-heat: var(--ff-warm); }
 .ff-heat--hot { --ff-heat: var(--ff-hot); }
 .ff-temp-head { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .ff-temp-label { font-size: 11.5px; color: var(--ff-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ff-temp-value { font-size: 21px; font-weight: 650; letter-spacing: -.01em; line-height: 1.1; color: var(--ff-heat); white-space: nowrap; }
+.ff-temp-value { font-size: 21px; font-weight: 650; letter-spacing: -.01em; line-height: 1.1; color: var(--ff-heat); white-space: nowrap; transition: color .4s; }
 .ff-heat--none .ff-temp-value { color: var(--ff-muted); }
 .ff-temp-value small { font-size: 11px; font-weight: 500; margin-left: 1px; color: var(--ff-muted); }
 .ff-temp-note { font-size: 11px; color: var(--ff-muted); margin-top: 3px; }
 .ff-spark { display: block; width: 100%; height: 22px; margin: 4px 0 5px; overflow: visible; }
-.ff-spark-line { fill: none; stroke: var(--ff-heat); stroke-width: 1.6; vector-effect: non-scaling-stroke; stroke-linejoin: round; }
-.ff-spark-fill { fill: color-mix(in srgb, var(--ff-heat) 13%, transparent); stroke: none; }
-.ff-gauge { height: 4px; border-radius: 4px; background: var(--ff-line); overflow: hidden; }
-.ff-gauge i { display: block; height: 100%; border-radius: inherit; background: var(--ff-heat); transition: width .6s ease; }
+.ff-spark-line { fill: none; stroke: var(--ff-heat); stroke-width: 1.6; vector-effect: non-scaling-stroke; stroke-linejoin: round; stroke-linecap: round; transition: stroke .4s; }
+.ff-spark-fill { fill: color-mix(in srgb, var(--ff-heat) 13%, transparent); stroke: none; transition: fill .4s; }
+/* Gauges and bars are full-width strips slid into place: moving them never lays the page out. */
+.ff-gauge, .ff-bar { border-radius: 99px; background: var(--ff-line); overflow: hidden; }
+.ff-gauge { height: 4px; }
+.ff-gauge i, .ff-bar i { display: block; height: 100%; border-radius: inherit; transform: translateX(-100%); transition: transform .8s var(--ff-ease), background-color .4s; }
+.ff-gauge i { background: var(--ff-heat); }
 
 .ff-fans { display: flex; flex-direction: column; gap: 2px; }
 .ff-fan {
   display: grid; grid-template-columns: 30px minmax(0, 1fr) auto; align-items: center; gap: 10px;
-  padding: 6px 4px; border-top: 1px solid var(--ff-line);
+  padding: 7px 4px; border-top: 1px solid var(--ff-line); contain: layout style;
 }
 .ff-fan:first-child { border-top: 0; }
 .ff-fan-name { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; min-width: 0; }
@@ -680,10 +834,11 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow.css <<'FANFLOW_EOF'
   color: var(--ff-muted); background: var(--ff-soft); border: 1px solid var(--ff-line);
 }
 .ff-tag--hot { color: var(--ff-hot); border-color: color-mix(in srgb, var(--ff-hot) 40%, transparent); }
-.ff-bar { height: 5px; margin-top: 6px; border-radius: 5px; background: var(--ff-line); overflow: hidden; }
-.ff-bar i { display: block; height: 100%; border-radius: inherit; background: var(--ff-accent); transition: width .8s ease; }
+.ff-bar { height: 5px; margin-top: 6px; }
+.ff-bar i { background: var(--ff-accent); }
 .ff-fan--stalled .ff-bar i { background: var(--ff-hot); }
-.ff-fan-num { text-align: right; white-space: nowrap; line-height: 1.15; }
+/* Wide enough for four digits, so the bars do not shift when a speed crosses 1000. */
+.ff-fan-num { text-align: right; white-space: nowrap; line-height: 1.15; min-width: 76px; }
 .ff-fan-num b { font-size: 15px; font-weight: 650; }
 .ff-fan-num span { font-size: 11px; color: var(--ff-muted); margin-left: 3px; }
 .ff-fan-num em { display: block; font-style: normal; font-size: 11px; color: var(--ff-muted); }
@@ -696,12 +851,16 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow.css <<'FANFLOW_EOF'
 .ff-rotor-ring { fill: none; stroke: var(--ff-line); stroke-width: 1.2; }
 .ff-rotor-hub { fill: var(--ff-soft); stroke: currentColor; stroke-width: 1.2; }
 .ff-rotor path { opacity: .9; }
-.ff-rotor--on svg { animation: ff-spin 1s linear infinite; animation-duration: inherit; }
+/* Turned by F.spin() (i18n.js), at a rate that follows the rpm. */
+.ff-rotor--on svg { will-change: transform; }
+.ff-rotor { transition: color .4s; }
 .ff-rotor:not(.ff-rotor--on) { color: var(--ff-muted); }
 .ff-fan--stalled .ff-rotor { color: var(--ff-hot); }
 .ff-rotor--lg { width: 34px; height: 34px; }
-@keyframes ff-spin { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .ff-rotor--on svg, .ff-pill--auto::before { animation: none; } }
+@media (prefers-reduced-motion: reduce) {
+  .ff-pill--auto::before { animation: none; }
+  .ff *, .ff *::before, .ff *::after { transition-duration: .01s !important; }
+}
 
 /* ---- Settings page ----------------------------------------------------------------------- */
 .ff-settings { max-width: 860px; margin: 8px 0 80px; text-align: left; }
@@ -710,7 +869,8 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow.css <<'FANFLOW_EOF'
   background: var(--gl-surface, transparent);
 }
 .ff-card--quiet { background: var(--ff-soft); }
-.ff-card h2 { margin: 0; font-size: 15px; font-weight: 650; }
+.ff-card h2 { margin: 0 0 8px; font-size: 15px; font-weight: 650; }
+.ff-card-head h2 { margin: 0; }
 .ff-card h3 { margin: 10px 0 4px; font-size: 13px; font-weight: 600; }
 .ff-card h3:first-child { margin-top: 0; }
 .ff-card p { margin: 4px 0; }
@@ -733,7 +893,14 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow.css <<'FANFLOW_EOF'
 .ff-settings input[type=text], .ff-settings input[type=number], .ff-settings select {
   height: 32px; padding: 0 10px; margin: 0; border: 1px solid var(--ff-line); border-radius: var(--ff-r-sm);
   background: var(--gl-input, transparent); color: inherit; font: inherit; font-size: 13px; min-width: 0; width: auto;
+  transition: border-color .15s, box-shadow .15s;
 }
+.ff-settings input[type=text]:hover, .ff-settings input[type=number]:hover, .ff-settings select:hover { border-color: color-mix(in srgb, var(--ff-accent) 45%, var(--ff-line)); }
+.ff-settings input[type=text]:focus, .ff-settings input[type=number]:focus, .ff-settings select:focus {
+  outline: 0; border-color: var(--ff-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--ff-accent) 22%, transparent);
+}
+.ff-settings input { caret-color: var(--ff-accent); }
+.ff-settings button:focus-visible, .ff-settings input[type=checkbox]:focus-visible, .ff-settings input[type=range]:focus-visible { outline: 2px solid var(--ff-accent); outline-offset: 2px; }
 .ff-settings input[type=text] { width: 260px; max-width: 100%; }
 .ff-settings select { min-width: 200px; }
 .ff-num { display: inline-flex; align-items: center; gap: 6px; }
@@ -743,15 +910,15 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow.css <<'FANFLOW_EOF'
 .ff-crit label { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; margin: 0; }
 .ff-crit label > span:first-child { color: var(--ff-muted); min-width: 44px; }
 .ff-check { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; margin: 0 0 0 8px; }
-.ff-check input { margin: 0; }
+.ff-check input { margin: 0; accent-color: var(--ff-accent); }
 .ff-range { display: inline-flex; align-items: center; gap: 10px; }
 .ff-range input { width: 220px; accent-color: var(--ff-accent); margin: 0; }
 .ff-range b { min-width: 44px; font-size: 13px; }
 
 .ff-switch { position: relative; display: inline-block; width: 40px; height: 22px; flex: none; }
 .ff-switch input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; z-index: 1; width: 100%; height: 100%; }
-.ff-switch i { position: absolute; inset: 0; border-radius: 999px; background: var(--ff-line); transition: background .2s; }
-.ff-switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .2s; }
+.ff-switch i { position: absolute; inset: 0; border-radius: 999px; background: color-mix(in srgb, currentColor 22%, transparent); transition: background .2s; }
+.ff-switch i::after { content: ""; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; box-shadow: 0 1px 2px rgba(0,0,0,.25); transition: transform .25s var(--ff-ease); }
 .ff-switch input:checked + i { background: var(--ff-accent); }
 .ff-switch input:checked + i::after { transform: translateX(18px); }
 .ff-switch input:focus-visible + i { outline: 2px solid var(--ff-accent); outline-offset: 2px; }
@@ -760,6 +927,7 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow.css <<'FANFLOW_EOF'
 .ff-settings .ff-seg button {
   height: 28px; padding: 0 12px; margin: 0; border: 0; border-radius: 7px; background: transparent; color: inherit;
   font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; min-width: 0; box-shadow: none; text-transform: none; letter-spacing: 0;
+  transition: background-color .15s, color .15s;
 }
 .ff-settings .ff-seg button.on { background: var(--ff-accent); color: #fff; }
 .ff-settings .ff-seg button:disabled { cursor: default; opacity: 1; }
@@ -769,7 +937,9 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow.css <<'FANFLOW_EOF'
 .ff-settings .ff-chip {
   height: 28px; padding: 0 11px; margin: 0; border-radius: 999px; border: 1px dashed var(--ff-line); background: transparent;
   color: var(--ff-muted); font: inherit; font-size: 12.5px; font-weight: 600; cursor: pointer; min-width: 0; box-shadow: none; text-transform: none; letter-spacing: 0;
+  transition: background-color .15s, border-color .15s, color .15s;
 }
+.ff-settings .ff-chip:hover { color: inherit; border-color: color-mix(in srgb, var(--ff-accent) 45%, var(--ff-line)); }
 .ff-settings .ff-chip.on { border-style: solid; color: inherit; background: var(--ff-soft); }
 .ff-settings .ff-chip.on.sel { border-color: var(--ff-accent); background: color-mix(in srgb, var(--ff-accent) 14%, transparent); }
 
@@ -782,10 +952,15 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow.css <<'FANFLOW_EOF'
 .ff-curve { fill: none; stroke: var(--ff-accent); stroke-width: 2.4; stroke-linejoin: round; }
 .ff-curve-fill { fill: color-mix(in srgb, var(--ff-accent) 12%, transparent); }
 .ff-pt { cursor: grab; }
-.ff-pt:active { cursor: grabbing; }
+.ff-svg--drag, .ff-svg--drag .ff-pt { cursor: grabbing; }
 .ff-pt-hit { fill: transparent; }
 .ff-pt-dot { fill: var(--gl-surface, #fff); stroke: var(--ff-accent); stroke-width: 2.4; transition: r .12s; }
 .ff-pt:hover .ff-pt-dot { r: 7.5; }
+/* The point being dragged, with its values beside it. */
+.ff-pt--held .ff-pt-dot { r: 7.5; fill: var(--ff-accent); transition: none; }
+.ff-pt--held .ff-pt-hit { fill: color-mix(in srgb, var(--ff-accent) 18%, transparent); }
+.ff-pt-tip { fill: var(--ff-text); font-size: 12px; font-weight: 650; paint-order: stroke; stroke: var(--gl-surface, Canvas); stroke-width: 4px; stroke-linejoin: round; pointer-events: none; }
+.ff-svg--drag .ff-now-text { opacity: .35; }
 .ff-now { stroke: var(--ff-text); stroke-width: 1; stroke-dasharray: 3 3; opacity: .55; }
 .ff-now-dot { fill: var(--ff-text); }
 .ff-now-text { fill: var(--ff-text); font-size: 11px; font-weight: 600; }
@@ -795,15 +970,23 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/fanflow.css <<'FANFLOW_EOF'
   height: 32px; padding: 0 14px; margin: 0; border-radius: var(--ff-r-sm); border: 1px solid var(--ff-line);
   background: var(--ff-soft); color: inherit; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
   min-width: 0; box-shadow: none; text-transform: none; letter-spacing: 0;
+  transition: background-color .15s, border-color .15s, opacity .15s, transform .1s;
 }
-.ff-settings button.ff-btn--primary { background: var(--ff-accent); border-color: var(--ff-accent); color: #fff; }
+.ff-settings button.ff-btn:hover:not(:disabled) { border-color: color-mix(in srgb, var(--ff-accent) 45%, var(--ff-line)); background: var(--ff-line); }
+.ff-settings button.ff-btn:active:not(:disabled) { transform: translateY(1px); }
+.ff-settings button.ff-btn--primary, .ff-settings button.ff-btn--primary:hover:not(:disabled) { background: var(--ff-accent); border-color: var(--ff-accent); color: #fff; }
+.ff-settings button.ff-btn--primary:hover:not(:disabled) { background: color-mix(in srgb, var(--ff-accent) 88%, #000); }
 .ff-settings button.ff-btn:disabled { opacity: .45; cursor: default; }
 
 .ff-actions {
   position: sticky; bottom: 12px; z-index: 5; display: flex; align-items: center; justify-content: flex-end; gap: 10px;
   padding: 10px 12px; border-radius: var(--ff-r); border: 1px solid var(--ff-line);
   background: var(--gl-surface, Canvas); box-shadow: var(--gl-shadow-md, 0 4px 14px rgba(0,0,0,.12));
+  transition: border-color .25s;
 }
+/* Something waits to be applied: the bar says so with its outline, not only with its text. */
+.ff-actions--dirty { border-color: color-mix(in srgb, var(--ff-accent) 60%, var(--ff-line)); }
+.ff-actions--dirty .ff-msg:not([class*="ff-msg--"]) { color: inherit; font-weight: 600; }
 .ff-msg { flex: 1; font-size: 12.5px; color: var(--ff-muted); }
 .ff-msg--ok { color: var(--ff-cool); font-weight: 600; }
 .ff-msg--hot { color: var(--ff-hot); font-weight: 600; }
@@ -981,27 +1164,55 @@ cat > /usr/local/emhttp/plugins/fanflow/assets/i18n.js <<'FANFLOW_EOF'
     critical = critical || {};
     return critical[src && src.indexOf('gpu') === 0 ? 'gpu' : src];
   }
-  // A small fan rotor; its spin speed follows the rpm (paused at 0).
+  // A small fan rotor. It is drawn still; spin() then turns it at a speed that follows the rpm.
   function rotor(rpm, extra) {
-    var spin = rpm > 0 ? ' style="animation-duration:' + Math.max(0.35, Math.min(4, 1400 / rpm)).toFixed(2) + 's"' : '';
-    return '<span class="ff-rotor' + (rpm > 0 ? ' ff-rotor--on' : '') + (extra ? ' ' + extra : '') + '"' + spin + ' aria-hidden="true">' +
+    return '<span class="ff-rotor' + (rpm > 0 ? ' ff-rotor--on' : '') + (extra ? ' ' + extra : '') + '" aria-hidden="true">' +
       '<svg viewBox="-12 -12 24 24"><circle r="11" class="ff-rotor-ring"/>' +
-      [0, 90, 180, 270].map(function (a) { return '<path transform="rotate(' + a + ')" d="M0-1.6C1.5-4 1.2-8.6-1.6-9.6-4.2-8.4-3.1-3.6 0-1.6Z"/>'; }).join('') +
-      '<circle r="2.2" class="ff-rotor-hub"/></svg></span>';
+      [0, 72, 144, 216, 288].map(function (a) { return '<path transform="rotate(' + a + ')" d="M.4-2.6C3.4-3.6 5.2-6.6 3.6-9.9-.4-10.4-3.2-7.4-1.9-2.1Z"/>'; }).join('') +
+      '<circle r="2.3" class="ff-rotor-hub"/></svg></span>';
   }
-  function sparkline(values, cls) {
+  // Turns a rotor at the speed of its fan. The same animation is kept from one reading to the
+  // next and only its rate changes, so the blades never jump back to their starting angle.
+  var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function spin(el, rpm) {
+    if (!el) return;
+    rpm = rpm > 0 ? rpm : 0;
+    if (el._ffRpm === rpm) return;
+    el._ffRpm = rpm;
+    el.classList.toggle('ff-rotor--on', rpm > 0);
+    var blades = el.firstChild; // the <svg> itself: an HTML box, turned by the compositor
+    if (still || !blades || !blades.animate) return;
+    var a = el._ffSpin;
+    if (!a) {
+      if (!rpm) return;
+      a = el._ffSpin = blades.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: 1000, iterations: Infinity });
+    }
+    if (!rpm) { a.pause(); return; }
+    var rate = 1 / Math.max(0.35, Math.min(4, 1400 / rpm)); // turns per second on screen
+    if (a.updatePlaybackRate) a.updatePlaybackRate(rate); else a.playbackRate = rate;
+    if (el._ffHeld) a.pause(); else a.play();
+  }
+  // Stops or resumes every rotor under an element (tile out of view, tab hidden).
+  function hold(box, held) {
+    Array.prototype.forEach.call(box.querySelectorAll('.ff-rotor'), function (el) {
+      el._ffHeld = held;
+      var a = el._ffSpin;
+      if (a) { if (held || !el._ffRpm) a.pause(); else a.play(); }
+    });
+  }
+  // Points of a sparkline in a 100 x 24 box: the line, and the same closed down to the baseline.
+  function sparkPoints(values) {
     var pts = (values || []).map(function (v, i) { return [i, v]; }).filter(function (p) { return p[1] != null; });
-    if (pts.length < 2) return '<svg class="ff-spark ' + (cls || '') + '" viewBox="0 0 100 24" preserveAspectRatio="none"></svg>';
+    if (pts.length < 2) return { line: '', area: '' };
     var n = values.length - 1 || 1;
     var lo = Infinity, hi = -Infinity;
     pts.forEach(function (p) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); });
     if (hi - lo < 4) { var mid = (hi + lo) / 2; lo = mid - 2; hi = mid + 2; }
     var line = pts.map(function (p) { return (p[0] / n * 100).toFixed(1) + ',' + (22 - (p[1] - lo) / (hi - lo) * 20).toFixed(1); }).join(' ');
-    return '<svg class="ff-spark ' + (cls || '') + '" viewBox="0 0 100 24" preserveAspectRatio="none">' +
-      '<polyline points="0,24 ' + line + ' 100,24" class="ff-spark-fill"/><polyline points="' + line + '" class="ff-spark-line"/></svg>';
+    return { line: line, area: '0,24 ' + line + ' 100,24' };
   }
 
-  window.FanFlow = { t: t, esc: esc, lang: lang, gpuName: gpuName, sourceName: sourceName, fanName: fanName, conflictText: conflictText, readonlyText: readonlyText, otherStatus: otherStatus, heat: heat, limitFor: limitFor, rotor: rotor, sparkline: sparkline,
+  window.FanFlow = { t: t, esc: esc, lang: lang, gpuName: gpuName, sourceName: sourceName, fanName: fanName, conflictText: conflictText, readonlyText: readonlyText, otherStatus: otherStatus, heat: heat, limitFor: limitFor, rotor: rotor, spin: spin, hold: hold, sparkPoints: sparkPoints,
     base: '/plugins/fanflow' };
 })();
 FANFLOW_EOF
@@ -1055,7 +1266,7 @@ cat > /usr/local/emhttp/plugins/fanflow/include/lib/common.php <<'FANFLOW_EOF'
 // Every path goes through ff_path(), so the whole plugin runs against a simulated machine when
 // FANFLOW_ROOT points to a folder holding a fake /sys, /var/local/emhttp and /boot (see test/sim).
 
-const FF_VERSION = '2026.11.30.1136';
+const FF_VERSION = '2026.12.08.0908';
 
 function ff_root(): string {
   $root = getenv('FANFLOW_ROOT');
@@ -2445,7 +2656,7 @@ chmod 755 /usr/local/emhttp/plugins/fanflow/scripts/rc.fanflow
 cp /usr/local/emhttp/plugins/fanflow/scripts/rc.fanflow /etc/rc.d/rc.fanflow && chmod 755 /etc/rc.d/rc.fanflow
 /etc/rc.d/rc.fanflow start
 echo ""
-echo "FanFlow 2026.11.30.1136 is installed."
+echo "FanFlow 2026.12.08.0908 is installed."
 echo "The first start detects the fans: each one speeds up to full for a few seconds."
 echo "Settings: Settings > User Utilities > FanFlow. Dashboard: the FanFlow tile."
 echo ""

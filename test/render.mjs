@@ -71,6 +71,8 @@ function page(name, mode, lang) {
 }
 
 let lastSaved = null;
+let variant = ''; // '-readonly': the tile with the read-only banner
+let drift = 0;    // > 0: every status answer differs from the one before
 const types = { '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2', '.woff': 'font/woff', '.png': 'image/png', '.svg': 'image/svg+xml', '.json': 'application/json' };
 const server = http.createServer((req, res) => {
   const url = new URL(req.url, 'http://x');
@@ -99,6 +101,16 @@ const server = http.createServer((req, res) => {
   else if (url.pathname.startsWith('/webGui/')) file = path.join(dynamix, url.pathname.slice('/webGui/'.length));
   else if (url.pathname.startsWith('/plugins/Glacier-Theme/')) file = path.join(glacier, 'plugin/src', url.pathname.slice('/plugins/Glacier-Theme/'.length));
   if (!file || !fs.existsSync(file)) { res.writeHead(404); res.end(); return; }
+  // Readings that move from one poll to the next, to check the tile updates in place.
+  if (drift && url.pathname.endsWith('/status.php') && !url.searchParams.get('full')) {
+    const s = JSON.parse(fs.readFileSync(file, 'utf8'));
+    drift++;
+    s.fans.forEach((f) => { f.rpm += 37 * drift; f.pct = Math.min(100, f.pct + 4 * drift); });
+    s.temps.cpu += drift;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(s));
+    return;
+  }
   res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream' });
   fs.createReadStream(file).pipe(res);
 });
@@ -106,7 +118,6 @@ await new Promise((r) => server.listen(Number(process.env.FF_PORT) || 0, '127.0.
 const base = `http://127.0.0.1:${server.address().port}`;
 if (process.env.SERVE) { console.log(`${base}/page/<dashboard|settings>/<white|black|glacier|glacier-dark>/<fr|en>`); await new Promise(() => {}); }
 
-let variant = ''; // '-readonly': the tile with the read-only banner
 const browser = await chromium.launch();
 const jobs = [];
 for (const mode of ['white', 'black', 'glacier', 'glacier-dark']) {
@@ -144,6 +155,47 @@ for (const [name, mode, lang, width, v = ''] of jobs) {
   console.log(`${out}${overflow > 0 ? `  (horizontal overflow ${overflow}px)` : ''}${errors.length ? `  errors: ${errors.join(' | ')}` : ''}`);
   await ctx.close();
 }
+// Dashboard tile: a new reading changes texts and bars in place, without rebuilding the tile.
+{
+  variant = '';
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const tab = await ctx.newPage();
+  const errors = [];
+  tab.on('pageerror', (e) => errors.push(e.message));
+  await tab.goto(`${base}/page/dashboard/glacier/fr`, { waitUntil: 'networkidle' });
+  await tab.waitForSelector('#fanflow-tile .ff-fan');
+  const check = (what, ok) => { if (!ok) { problems++; console.log(`FAIL  ${what}`); } else console.log(`ok    ${what}`); };
+  const before = await tab.evaluate(() => {
+    const tile = document.getElementById('fanflow-tile');
+    window.ffAdded = 0;
+    new MutationObserver((list) => list.forEach((m) => { window.ffAdded += [...m.addedNodes].filter((n) => n.nodeType === 1).length; }))
+      .observe(tile, { childList: true, subtree: true });
+    const rotor = tile.querySelector('.ff-fan .ff-rotor');
+    rotor.dataset.mark = '1';
+    const spin = rotor.firstChild.getAnimations()[0];
+    return { rpm: tile.querySelector('.ff-fan-num b').textContent, spinning: !!spin, rate: spin ? spin.playbackRate : 0, turn: spin ? spin.currentTime : 0 };
+  });
+  check('rotors turn', before.spinning);
+  drift = 1;
+  await tab.waitForFunction((rpm) => document.querySelector('#fanflow-tile .ff-fan-num b').textContent !== rpm, before.rpm, { timeout: 10000 });
+  await tab.waitForFunction((rpm) => document.querySelector('#fanflow-tile .ff-fan-num b').textContent !== rpm,
+    await tab.locator('#fanflow-tile .ff-fan-num b').first().textContent(), { timeout: 10000 });
+  drift = 0;
+  const after = await tab.evaluate(() => {
+    const rotor = document.querySelector('#fanflow-tile .ff-fan .ff-rotor');
+    const spin = rotor.firstChild.getAnimations()[0];
+    return { kept: rotor.dataset.mark === '1', added: window.ffAdded, rate: spin.playbackRate, turn: spin.currentTime,
+      cached: !!localStorage.getItem('fanflow.status') };
+  });
+  check('two new readings shown without rebuilding the tile (' + after.added + ' nodes added)', after.kept && after.added === 0);
+  check('rotor kept its angle and sped up', after.turn > before.turn && after.rate > before.rate);
+  // Back on the page: the last reading is drawn before the first answer arrives.
+  await tab.route('**/status.php*', () => {});
+  await tab.reload({ waitUntil: 'domcontentloaded' });
+  check('last reading drawn at once on the next visit', after.cached && await tab.locator('#fanflow-tile .ff-fan').count() > 0);
+  check('no script error', errors.length === 0);
+  await ctx.close();
+}
 // Settings page: profile, dragging a point, adding one, saving.
 {
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -168,6 +220,19 @@ for (const [name, mode, lang, width, v = ''] of jobs) {
   await tab.mouse.dblclick(svg.x + svg.width * 0.93, svg.y + svg.height * 0.5);
   const count = await tab.locator('.ff-editor').first().locator('.ff-pt').count();
   check(`point added by double-click (${count} points)`, count === 5);
+  // A held point shows its values; a double-click on a point removes it.
+  const last = await tab.locator('.ff-editor').first().locator('.ff-pt-dot').nth(4).boundingBox();
+  await tab.mouse.move(last.x + last.width / 2, last.y + last.height / 2);
+  await tab.mouse.down();
+  await tab.mouse.move(last.x + last.width / 2, last.y + 30, { steps: 4 });
+  await tab.waitForSelector('.ff-pt-tip');
+  await tab.screenshot({ path: path.join(shots, 'settings-drag.png'), clip: { x: svg.x - 10, y: svg.y - 10, width: svg.width + 20, height: svg.height + 20 } });
+  await tab.mouse.up();
+  check('values shown only while a point is held', await tab.locator('.ff-pt-tip').count() === 0);
+  const held = await tab.locator('.ff-editor').first().locator('.ff-pt-dot').nth(4).boundingBox();
+  await tab.mouse.dblclick(held.x + held.width / 2, held.y + held.height / 2);
+  check('point removed by double-click', await tab.locator('.ff-editor').first().locator('.ff-pt').count() === 4);
+  await tab.mouse.dblclick(svg.x + svg.width * 0.93, svg.y + svg.height * 0.5);
   await tab.click('[data-act=save]');
   await tab.waitForSelector('.ff-msg--ok');
   const fan = lastSaved && Object.values(lastSaved.fans)[0];

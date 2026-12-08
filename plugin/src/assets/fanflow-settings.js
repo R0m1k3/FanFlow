@@ -168,11 +168,17 @@
   function sx(temp) { return PL + (temp - X0) / (X1 - X0) * (W - PL - PR); }
   function sy(pct) { return PT + (1 - pct / 100) * (H - PT - PB); }
 
+  // The frame of a curve editor (grid and axes) is drawn once; what moves (the curve, its points,
+  // the current temperature) lives in one group that is redrawn alone.
   function curveSvg(id) {
-    var f = cfg.fans[id], src = sel[id], pts = f.curves[src] || [];
     var g = '';
     for (var x = X0; x <= X1; x += 10) g += '<line class="ff-grid" x1="' + sx(x) + '" x2="' + sx(x) + '" y1="' + PT + '" y2="' + (H - PB) + '"/><text class="ff-axis" x="' + sx(x) + '" y="' + (H - 8) + '" text-anchor="middle">' + x + '°</text>';
     for (var y = 0; y <= 100; y += 25) g += '<line class="ff-grid" x1="' + PL + '" x2="' + (W - PR) + '" y1="' + sy(y) + '" y2="' + sy(y) + '"/><text class="ff-axis" x="' + (PL - 6) + '" y="' + (sy(y) + 4) + '" text-anchor="end">' + y + '%</text>';
+    return '<svg viewBox="0 0 ' + W + ' ' + H + '" class="ff-svg" role="img" aria-label="' + esc(sourceLabel(sel[id])) + '">' + g + '<g class="ff-dyn">' + curveDyn(id) + '</g></svg>';
+  }
+  function curveDyn(id) {
+    var f = cfg.fans[id], src = sel[id], pts = f.curves[src] || [];
+    var g = '';
     if (f.min > 0) g += '<rect class="ff-floor" x="' + PL + '" y="' + sy(f.min) + '" width="' + (W - PL - PR) + '" height="' + (sy(0) - sy(f.min)) + '"/>';
     var line = '';
     if (pts.length) {
@@ -188,11 +194,17 @@
         '<circle class="ff-now-dot" cx="' + cx + '" cy="' + sy(v) + '" r="4"/>' +
         '<text class="ff-now-text" x="' + Math.min(cx + 6, W - PR - 120) + '" y="' + (PT + 12) + '">' + esc(t('set.now', { t: Math.round(now), p: Math.round(v) })) + '</text>';
     }
+    var held = dragging && dragging.id === id ? dragging.i : -1;
     pts.forEach(function (p, i) {
-      g += '<g class="ff-pt" data-i="' + i + '"><circle class="ff-pt-hit" cx="' + sx(p[0]) + '" cy="' + sy(p[1]) + '" r="13"/><circle class="ff-pt-dot" cx="' + sx(p[0]) + '" cy="' + sy(p[1]) + '" r="6"/>' +
+      g += '<g class="ff-pt' + (i === held ? ' ff-pt--held' : '') + '" data-i="' + i + '"><circle class="ff-pt-hit" cx="' + sx(p[0]) + '" cy="' + sy(p[1]) + '" r="13"/><circle class="ff-pt-dot" cx="' + sx(p[0]) + '" cy="' + sy(p[1]) + '" r="6"/>' +
         '<title>' + p[0] + ' °C → ' + p[1] + ' %</title></g>';
     });
-    return '<svg viewBox="0 0 ' + W + ' ' + H + '" class="ff-svg" role="img" aria-label="' + esc(sourceLabel(src)) + '">' + g + '</svg>';
+    // While a point is held, its values follow it.
+    if (held >= 0 && pts[held]) {
+      var hp = pts[held], right = sx(hp[0]) > W - PR - 96, low = sy(hp[1]) < PT + 26;
+      g += '<text class="ff-pt-tip" x="' + (sx(hp[0]) + (right ? -12 : 12)) + '" y="' + (sy(hp[1]) + (low ? 20 : -12)) + '" text-anchor="' + (right ? 'end' : 'start') + '">' + hp[0] + ' °C → ' + hp[1] + ' %</text>';
+    }
+    return g;
   }
 
   function curveValue(points, temp) {
@@ -228,11 +240,20 @@
     if (!data) { root.innerHTML = '<p class="ff-muted">' + esc(t('set.loading')) + '</p>'; return; }
     var fanIds = Object.keys(cfg.fans).filter(function (id) { return data.hardware && data.hardware.fans && data.hardware.fans[id]; });
     root.innerHTML = '<div data-banner>' + bannerHtml(live || data) + '</div>' + hardwareHtml() +
-      (fanIds.length ? generalHtml() : '') + fanIds.map(fanHtml).join('') + otherHtml() + (fanIds.length ? '<div data-actions>' + actionsHtml() + '</div>' : '');
+      (fanIds.length ? generalHtml() : '') + fanIds.map(fanHtml).join('') + '<div data-other>' + otherHtml() + '</div>' + (fanIds.length ? '<div data-actions>' + actionsHtml() + '</div>' : '');
+    spinAll();
   }
+  // Rotors of the fan cards, turning at the speed last read.
+  function spinAll() {
+    Array.prototype.forEach.call(root.querySelectorAll('.ff-fancard'), function (card) {
+      F.spin(card.querySelector('.ff-rotor'), liveFan(card.getAttribute('data-fan')).rpm || 0);
+    });
+  }
+  // Replaces the content of a box only when it differs from what is shown.
+  function put(box, html) { if (box && box._ffH !== html) { box._ffH = html; box.innerHTML = html; } }
   function renderActions() {
     var box = root.querySelector('[data-actions]');
-    if (box) box.innerHTML = actionsHtml();
+    put(box, actionsHtml());
   }
   function renderFan(id) {
     var el = root.querySelector('.ff-fancard[data-fan="' + cssEsc(id) + '"]');
@@ -240,10 +261,11 @@
     var tmp = document.createElement('div');
     tmp.innerHTML = fanHtml(id);
     el.replaceWith(tmp.firstChild);
+    spinAll();
   }
   function renderEditor(id) {
-    var el = root.querySelector('[data-editor="' + cssEsc(id) + '"]');
-    if (el) el.innerHTML = curveSvg(id);
+    var dyn = root.querySelector('[data-editor="' + cssEsc(id) + '"] .ff-dyn');
+    if (dyn) dyn.innerHTML = curveDyn(id);
   }
   function cssEsc(s) { return window.CSS && CSS.escape ? CSS.escape(s) : s.replace(/["\\]/g, '\\$&'); }
   function changed(id) { message = null; if (id) renderFan(id); renderActions(); }
@@ -311,31 +333,59 @@
     var g = e.target.closest('.ff-pt');
     if (!g) return;
     var svg = g.ownerSVGElement, id = fanOf(svg);
-    dragging = { id: id, i: Number(g.getAttribute('data-i')), svg: svg };
+    // Nothing is redrawn before the pointer really moves: a double-click must find the same
+    // elements at its second click.
+    dragging = { id: id, i: Number(g.getAttribute('data-i')), svg: svg, at: null, frame: 0, moved: false };
     svg.setPointerCapture(e.pointerId);
+    svg.classList.add('ff-svg--drag');
+    g.classList.add('ff-pt--held');
     e.preventDefault();
   });
+  // The pointer can report many moves per frame: the last one is drawn, once per frame.
+  function dragFrame() {
+    var d = dragging;
+    if (!d) return;
+    d.frame = 0;
+    var pts = cfg.fans[d.id].curves[sel[d.id]], i = d.i, p = d.at;
+    var lo = i > 0 ? pts[i - 1][0] + 1 : 0, hi = i < pts.length - 1 ? pts[i + 1][0] - 1 : 110;
+    var next = [Math.max(lo, Math.min(hi, p[0])), p[1]];
+    if (next[0] === pts[i][0] && next[1] === pts[i][1]) return;
+    pts[i] = next;
+    d.moved = true;
+    markCustom();
+    renderEditor(d.id);
+  }
   root.addEventListener('pointermove', function (e) {
     if (!dragging) return;
-    var pts = cfg.fans[dragging.id].curves[sel[dragging.id]], i = dragging.i;
-    var p = svgPoint(dragging.svg, e);
-    var lo = i > 0 ? pts[i - 1][0] + 1 : 0, hi = i < pts.length - 1 ? pts[i + 1][0] - 1 : 110;
-    pts[i] = [Math.max(lo, Math.min(hi, p[0])), p[1]];
-    markCustom();
-    var svg = dragging.svg, wrap = svg.parentNode;
-    wrap.innerHTML = curveSvg(dragging.id);
-    dragging.svg = wrap.querySelector('svg');
-    dragging.svg.setPointerCapture(e.pointerId);
+    dragging.at = svgPoint(dragging.svg, e);
+    if (!dragging.frame) dragging.frame = requestAnimationFrame(dragFrame);
   });
-  root.addEventListener('pointerup', function () { if (dragging) { dragging = null; message = null; renderActions(); } });
+  function drop() {
+    var d = dragging;
+    if (!d) return;
+    if (d.frame) { cancelAnimationFrame(d.frame); dragFrame(); }
+    dragging = null;
+    d.svg.classList.remove('ff-svg--drag');
+    var held = d.svg.querySelector('.ff-pt--held');
+    if (d.moved) renderEditor(d.id); else if (held) held.classList.remove('ff-pt--held');
+    message = null; renderActions();
+  }
+  root.addEventListener('pointerup', drop);
+  root.addEventListener('pointercancel', drop);
   root.addEventListener('dblclick', function (e) {
     var svg = e.target.closest('.ff-svg');
     if (!svg) return;
     var id = fanOf(svg), pts = cfg.fans[id].curves[sel[id]];
-    var g = e.target.closest('.ff-pt');
-    if (g) { if (pts.length > 2) pts.splice(Number(g.getAttribute('data-i')), 1); }
+    // The point under the pointer is found by position: a press redraws the points, so the
+    // element that was clicked may no longer be the one in the page.
+    var p = svgPoint(svg, e), hit = -1;
+    var m = svg.getScreenCTM(), k = m ? m.a : 1;
+    pts.forEach(function (q, i) {
+      var dx = (sx(q[0]) - sx(p[0])) * k, dy = (sy(q[1]) - sy(p[1])) * k;
+      if (hit < 0 && dx * dx + dy * dy <= 15 * 15) hit = i;
+    });
+    if (hit >= 0) { if (pts.length > 2) pts.splice(hit, 1); }
     else {
-      var p = svgPoint(svg, e);
       if (pts.some(function (q) { return q[0] === p[0]; }) || pts.length >= 12) return;
       pts.push(p); pts.sort(function (a, b) { return a[0] - b[0]; });
     }
@@ -376,17 +426,17 @@
       live = s; lastMode = s.mode;
       // Detection over: the hardware and the default settings may have changed.
       if (was === 'detecting' && s.mode !== 'detecting' && !dirty()) { loadFull(); return; }
-      var bn = root.querySelector('[data-banner]');
-      if (bn) bn.innerHTML = bannerHtml(s);
+      put(root.querySelector('[data-banner]'), bannerHtml(s));
+      put(root.querySelector('[data-other]'), otherHtml());
       (s.fans || []).forEach(function (f) {
         var el = root.querySelector('[data-live="' + cssEsc(f.id) + '"]');
-        if (el) el.textContent = liveText(f);
-        var card = root.querySelector('.ff-fancard[data-fan="' + cssEsc(f.id) + '"] .ff-card-head .ff-rotor');
-        if (card) { var tmp = document.createElement('div'); tmp.innerHTML = F.rotor(f.rpm || 0, 'ff-rotor--lg'); card.replaceWith(tmp.firstChild); }
+        var txt = liveText(f);
+        if (el && el.textContent !== txt) el.textContent = txt;
         // Redraw a curve only when the temperature it shows moved (keeps hover and double-clicks).
         var now = cfg.fans[f.id] ? (s.temps || {})[sel[f.id]] : undefined;
         if (!dragging && now !== undefined && drawn[f.id] !== now) { drawn[f.id] = now; renderEditor(f.id); }
       });
+      spinAll();
     }).catch(function () {});
   }
 

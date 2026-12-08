@@ -155,26 +155,54 @@
     critical = critical || {};
     return critical[src && src.indexOf('gpu') === 0 ? 'gpu' : src];
   }
-  // A small fan rotor; its spin speed follows the rpm (paused at 0).
+  // A small fan rotor. It is drawn still; spin() then turns it at a speed that follows the rpm.
   function rotor(rpm, extra) {
-    var spin = rpm > 0 ? ' style="animation-duration:' + Math.max(0.35, Math.min(4, 1400 / rpm)).toFixed(2) + 's"' : '';
-    return '<span class="ff-rotor' + (rpm > 0 ? ' ff-rotor--on' : '') + (extra ? ' ' + extra : '') + '"' + spin + ' aria-hidden="true">' +
+    return '<span class="ff-rotor' + (rpm > 0 ? ' ff-rotor--on' : '') + (extra ? ' ' + extra : '') + '" aria-hidden="true">' +
       '<svg viewBox="-12 -12 24 24"><circle r="11" class="ff-rotor-ring"/>' +
-      [0, 90, 180, 270].map(function (a) { return '<path transform="rotate(' + a + ')" d="M0-1.6C1.5-4 1.2-8.6-1.6-9.6-4.2-8.4-3.1-3.6 0-1.6Z"/>'; }).join('') +
-      '<circle r="2.2" class="ff-rotor-hub"/></svg></span>';
+      [0, 72, 144, 216, 288].map(function (a) { return '<path transform="rotate(' + a + ')" d="M.4-2.6C3.4-3.6 5.2-6.6 3.6-9.9-.4-10.4-3.2-7.4-1.9-2.1Z"/>'; }).join('') +
+      '<circle r="2.3" class="ff-rotor-hub"/></svg></span>';
   }
-  function sparkline(values, cls) {
+  // Turns a rotor at the speed of its fan. The same animation is kept from one reading to the
+  // next and only its rate changes, so the blades never jump back to their starting angle.
+  var still = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  function spin(el, rpm) {
+    if (!el) return;
+    rpm = rpm > 0 ? rpm : 0;
+    if (el._ffRpm === rpm) return;
+    el._ffRpm = rpm;
+    el.classList.toggle('ff-rotor--on', rpm > 0);
+    var blades = el.firstChild; // the <svg> itself: an HTML box, turned by the compositor
+    if (still || !blades || !blades.animate) return;
+    var a = el._ffSpin;
+    if (!a) {
+      if (!rpm) return;
+      a = el._ffSpin = blades.animate([{ transform: 'rotate(0deg)' }, { transform: 'rotate(360deg)' }], { duration: 1000, iterations: Infinity });
+    }
+    if (!rpm) { a.pause(); return; }
+    var rate = 1 / Math.max(0.35, Math.min(4, 1400 / rpm)); // turns per second on screen
+    if (a.updatePlaybackRate) a.updatePlaybackRate(rate); else a.playbackRate = rate;
+    if (el._ffHeld) a.pause(); else a.play();
+  }
+  // Stops or resumes every rotor under an element (tile out of view, tab hidden).
+  function hold(box, held) {
+    Array.prototype.forEach.call(box.querySelectorAll('.ff-rotor'), function (el) {
+      el._ffHeld = held;
+      var a = el._ffSpin;
+      if (a) { if (held || !el._ffRpm) a.pause(); else a.play(); }
+    });
+  }
+  // Points of a sparkline in a 100 x 24 box: the line, and the same closed down to the baseline.
+  function sparkPoints(values) {
     var pts = (values || []).map(function (v, i) { return [i, v]; }).filter(function (p) { return p[1] != null; });
-    if (pts.length < 2) return '<svg class="ff-spark ' + (cls || '') + '" viewBox="0 0 100 24" preserveAspectRatio="none"></svg>';
+    if (pts.length < 2) return { line: '', area: '' };
     var n = values.length - 1 || 1;
     var lo = Infinity, hi = -Infinity;
     pts.forEach(function (p) { lo = Math.min(lo, p[1]); hi = Math.max(hi, p[1]); });
     if (hi - lo < 4) { var mid = (hi + lo) / 2; lo = mid - 2; hi = mid + 2; }
     var line = pts.map(function (p) { return (p[0] / n * 100).toFixed(1) + ',' + (22 - (p[1] - lo) / (hi - lo) * 20).toFixed(1); }).join(' ');
-    return '<svg class="ff-spark ' + (cls || '') + '" viewBox="0 0 100 24" preserveAspectRatio="none">' +
-      '<polyline points="0,24 ' + line + ' 100,24" class="ff-spark-fill"/><polyline points="' + line + '" class="ff-spark-line"/></svg>';
+    return { line: line, area: '0,24 ' + line + ' 100,24' };
   }
 
-  window.FanFlow = { t: t, esc: esc, lang: lang, gpuName: gpuName, sourceName: sourceName, fanName: fanName, conflictText: conflictText, readonlyText: readonlyText, otherStatus: otherStatus, heat: heat, limitFor: limitFor, rotor: rotor, sparkline: sparkline,
+  window.FanFlow = { t: t, esc: esc, lang: lang, gpuName: gpuName, sourceName: sourceName, fanName: fanName, conflictText: conflictText, readonlyText: readonlyText, otherStatus: otherStatus, heat: heat, limitFor: limitFor, rotor: rotor, spin: spin, hold: hold, sparkPoints: sparkPoints,
     base: '/plugins/fanflow' };
 })();
