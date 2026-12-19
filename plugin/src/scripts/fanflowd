@@ -32,8 +32,7 @@ class FanFlow {
   public array $changes = ['new' => [], 'missing' => []];
   public array $conflicts = [];
   public array $procConflicts = [];
-  public bool $external = false;   // a fan's output changed behind FanFlow's back
-  public ?array $externalInfo = null; // which fan, what was read, when
+  public array $taken = [];       // fan id => what was read when the BIOS or a program took it back
   public string $mode = 'starting';
   public ?array $reason = null;
   public int $cpuMisses = 0;
@@ -65,8 +64,7 @@ class FanFlow {
 
   function loadConfig(): void {
     clearstatcache();
-    $this->external = false; // saving the settings takes the fans back at once
-    $this->externalInfo = null;
+    $this->taken = []; // saving the settings takes the fans back at once
     $this->configTime = (float)@filemtime(ff_config_file());
     $this->config = ff_load_config($this->hardware);
   }
@@ -150,12 +148,14 @@ class FanFlow {
     $cfg = $this->config;
 
     if ($this->pass === 1 || $this->pass % 3 === 0) $this->procConflicts = ff_conflicts();
-    // Unknown program: FanFlow tries again every five minutes instead of giving up for good.
-    if ($this->external && ff_now() - ($this->externalInfo['at'] ?? 0) >= 300) {
-      $this->external = false;
-      ff_log('taking the fans back after a change outside FanFlow');
+    // A fan taken back: FanFlow tries again later (5, 10, 20, 40 min, then every hour).
+    foreach ($this->taken as $id => $info) {
+      if (!empty($info['retry']) || ff_now() - $info['at'] < min(3600, 300 * 2 ** ($info['tries'] - 1))) continue;
+      $this->taken[$id]['retry'] = true;
+      unset($this->fans[$id]);
+      ff_log("$id: trying to drive it again");
     }
-    $this->conflicts = array_merge($this->procConflicts, $this->external ? ['external'] : []);
+    $this->conflicts = $this->procConflicts;
     $this->reason = null;
     $hasCpu = !empty($this->hardware['sources']['cpu']);
     $this->cpuMisses = ($hasCpu && $temps['cpu'] === null) ? $this->cpuMisses + 1 : 0;
@@ -163,7 +163,7 @@ class FanFlow {
     $fanIds = array_keys($this->hardware['fans'] ?? []);
 
     if ($this->conflicts) {
-      if ($this->mode !== 'readonly' && $cfg['notify']) ff_notify('conflict', ff_message('conflict.subject'), ff_message('conflict.body', ['what' => implode(', ', array_map(fn($c) => $c === 'external' ? ff_message('conflict.external') : $c, $this->conflicts))]));
+      if ($this->mode !== 'readonly' && $cfg['notify']) ff_notify('conflict', ff_message('conflict.subject'), ff_message('conflict.body', ['what' => implode(', ', $this->conflicts)]));
       $this->mode = 'readonly';
       $this->fans = [];          // hands off: the other program owns the outputs now
     } elseif (!$fanIds) {
@@ -206,6 +206,11 @@ class FanFlow {
       $st = ['by' => 'bios', 'pct' => ff_pwm_to_pct(ff_pwm_get($dir, $ch) ?? 0)];
       return;
     }
+    // Taken back by the BIOS or another program: left alone, the other fans stay driven.
+    if (isset($this->taken[$id]) && empty($this->taken[$id]['retry'])) {
+      $st = ['by' => 'taken', 'pct' => ff_pwm_to_pct(ff_pwm_get($dir, $ch) ?? 0)];
+      return;
+    }
     // Did someone else take the output since FanFlow wrote it? Only the mode tells for sure: an
     // output put back out of manual mode five passes in a row, although FanFlow sets it again each
     // pass, belongs to another program (or the BIOS). The value alone proves nothing: many chips
@@ -220,13 +225,23 @@ class FanFlow {
         $force = true;
         if ($st['external'] === 1) ff_log("$id put out of manual mode outside FanFlow: mode $enable, value $now, written {$st['written']}");
         if ($st['external'] >= 5) {
-          $this->external = true;
-          $this->externalInfo = ['fan' => $id, 'enable' => $enable, 'value' => $now, 'written' => $st['written'], 'at' => (int)ff_now()];
-          ff_log("$id: another program drives it, FanFlow only shows readings");
+          $tries = ($this->taken[$id]['tries'] ?? 0) + 1;
+          $this->taken[$id] = ['fan' => $id, 'enable' => $enable, 'value' => $now, 'written' => $st['written'], 'at' => (int)ff_now(), 'tries' => $tries];
+          ff_log("$id: taken back by the BIOS or another program (mode $enable), left alone, the other fans stay driven");
+          // Told once: the next tries are only logged.
+          if ($tries === 1 && $this->config['notify']) {
+            $name = $this->fanLabel($id);
+            ff_notify("taken-$id", ff_message('taken.subject', ['fan' => $name]), ff_message('taken.body', ['fan' => $name]));
+          }
+          $st = ['by' => 'taken', 'pct' => ff_pwm_to_pct($now ?? 0)];
           return;
         }
       } else {
         $st['external'] = 0;
+      if (!empty($this->taken[$id]['retry'])) {
+        unset($this->taken[$id]);
+        ff_log("$id: driven again");
+      }
         if ($now !== null && abs($now - $st['written']) > 3 && isset($st['echo']) && abs($now - $st['echo']) > 3) {
           $force = true;
           if (empty($st['drift'])) ff_log("$id: output moved from {$st['echo']} to $now (written {$st['written']}), written again");
@@ -249,7 +264,10 @@ class FanFlow {
     ff_remember_original($id, $dir, $ch);
     $raw = ff_pct_to_pwm($write);
     if ($force || ($st['written'] ?? -1) !== $raw || ff_pwm_enable_get($dir, $ch) !== 1) {
-      ff_pwm_set($dir, $ch, $raw);
+      // A refused write is not another program: the driver says no (logged once).
+      $ok = ff_pwm_set($dir, $ch, $raw);
+      if (!$ok && empty($st['refused'])) ff_log("$id: the driver refused manual mode or value $raw");
+      $st['refused'] = !$ok;
     }
     $st['written'] = $raw;
     $st['pct'] = $pct;
@@ -267,15 +285,19 @@ class FanFlow {
       // Stalled: asked for a real speed for three passes, still 0 rpm.
       $asked = (float)($st['pct'] ?? 0);
       $min = (float)($this->config['fans'][$id]['min'] ?? 25);
-      $st['stallCount'] = ($rpm === 0 && $asked >= max(30, $min) && $this->mode !== 'readonly') ? ($st['stallCount'] ?? 0) + 1 : 0;
+      $st['stallCount'] = ($rpm === 0 && $asked >= max(30, $min) && $this->mode !== 'readonly' && ($st['by'] ?? '') !== 'taken') ? ($st['stallCount'] ?? 0) + 1 : 0;
       $st['stalled'] = $st['stallCount'] >= 3;
       if ($st['stalled'] && $this->config['notify']) {
-        $name = $this->config['fans'][$id]['name'] ?? $id;
-        if ($name === $id) $name = (ff_lang() === 'fr' ? 'Ventilateur ' : 'Fan ') . preg_replace('/^.*pwm/', '', $id);
+        $name = $this->fanLabel($id);
         ff_notify("stall-$id", ff_message('stall.subject', ['fan' => $name]), ff_message('stall.body', ['fan' => $name, 'pct' => round($asked)]));
       }
       unset($st);
     }
+  }
+
+  function fanLabel(string $id): string {
+    $name = $this->config['fans'][$id]['name'] ?? $id;
+    return $name !== $id ? $name : (ff_lang() === 'fr' ? 'Ventilateur ' : 'Fan ') . preg_replace('/^.*pwm/', '', $id);
   }
 
   // Ten minutes of history, one point per pass.
@@ -323,7 +345,7 @@ class FanFlow {
       'interval' => $this->config['interval'] ?? 4,
       'critical' => $this->config['critical'] ?? ff_default_config()['critical'],
       'conflicts' => $this->conflicts,
-      'external' => $this->external ? $this->externalInfo : null,
+      'taken' => array_values(array_map(fn($t) => array_diff_key($t, ['retry' => 0]), $this->taken)),
       'detect' => null,
       'fans' => $fans,
       'otherFans' => $others,

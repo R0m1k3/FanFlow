@@ -203,7 +203,23 @@ $sim['fans'][0]['takeover'] = true;
 file_put_contents("$simRoot/sim.json", json_encode($sim));
 daemon('--restore');
 daemon('--passes 10');
-check('output put back in automatic mode by someone else: read-only', state()['mode'] === 'readonly' && in_array('external', state()['conflicts'], true) && (state()['external']['fan'] ?? '') === "{$pfx}pwm1", state()['external'] ?? null);
+$taken = state();
+check('output put back in automatic mode by someone else: that fan left alone', $taken['mode'] === 'auto' && !$taken['conflicts'] && ($taken['taken'][0]['fan'] ?? '') === "{$pfx}pwm1" && $taken['fans'][0]['by'] === 'taken', $taken['taken'] ?? null);
+check('the other fans stay driven', $taken['fans'][1]['by'] !== 'taken' && val('nct6799', 'pwm2_enable') === '1', [$taken['fans'][1]['by'], val('nct6799', 'pwm2_enable')]);
+check('taken fan not written any more', val('nct6799', 'pwm1_enable') === '5');
+// The BIOS keeps it: FanFlow tries again later, but tells only once.
+$sim['clock'] = 20; // one pass = about 80 simulated seconds
+file_put_contents("$simRoot/sim.json", json_encode($sim));
+daemon('--restore');
+$out = daemon('--passes 40');
+check('BIOS keeps the fan: tried again, notified once', (state()['taken'][0]['tries'] ?? 0) >= 2 && substr_count($out, 'notice: ') === 1, [state()['taken'], substr_count($out, 'notice: ')]);
+// The BIOS lets go after a while: FanFlow drives the fan again at the next try.
+$sim['fans'][0]['takeover'] = 1800000000 + 600;
+file_put_contents("$simRoot/sim.json", json_encode($sim));
+daemon('--restore');
+daemon('--passes 40');
+check('BIOS lets go: fan driven again', !state()['taken'] && state()['fans'][0]['by'] !== 'taken' && val('nct6799', 'pwm1_enable') === '1', [state()['taken'], state()['fans'][0]['by']]);
+unset($sim['clock']);
 unset($sim['fans'][0]['takeover']);
 file_put_contents("$simRoot/sim.json", json_encode($sim));
 daemon('--restore');

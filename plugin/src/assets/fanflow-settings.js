@@ -59,6 +59,7 @@
     else if (m === 'readonly' && s.conflicts && s.conflicts.length) b = ['warm', F.readonlyText(s)];
     else if (m === 'bios') b = ['info', t('banner.bios')];
     else if (m === 'stopped' || m === 'stale') b = ['warm', t('banner.stopped')];
+    else if (m === 'auto' && s.taken && s.taken.length) b = ['warm', F.takenText(s)];
     var out = b ? '<div class="ff-banner ff-banner--' + b[0] + '">' + esc(b[1]) + '</div>' : '';
     var ch = s.changes || {};
     if (ch.missing && ch.missing.length) out += '<div class="ff-banner ff-banner--warm">' + esc(t('banner.missing', { n: ch.missing.length, list: ch.missing.join(', ') })) + '</div>';
