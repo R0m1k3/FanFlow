@@ -7,7 +7,7 @@
       'mode.auto': 'Auto', 'mode.bios': 'BIOS', 'mode.readonly': 'Read only', 'mode.failsafe': 'Safety',
       'mode.critical': 'Critical', 'mode.detecting': 'Detecting', 'mode.starting': 'Starting', 'mode.stopped': 'Stopped', 'mode.stale': 'Not answering',
       'preset.silent': 'Silent', 'preset.balanced': 'Balanced', 'preset.performance': 'Performance', 'preset.custom': 'Custom',
-      'src.cpu': 'CPU', 'src.gpu': 'GPU', 'src.gpus': 'All GPUs', 'src.hdd': 'Disks', 'src.ssd': 'SSD', 'src.fixed': 'Fixed', 'src.bios': 'BIOS',
+      'src.cpu': 'CPU', 'src.gpu': 'GPU', 'src.gpus': 'All GPUs', 'src.hdd': 'Disks', 'src.ssd': 'SSD', 'src.fixed': 'Fixed', 'src.bios': 'BIOS', 'src.taken': 'BIOS',
       'role.cpu': 'CPU fan', 'role.case': 'Case fan',
       'fan': 'Fan {n}', 'rpm': 'rpm', 'asleep': '{n} asleep', 'allAsleep': 'all asleep', 'noReading': 'no reading',
       'updated': 'updated {s} s ago', 'drivenBy': 'driven by {src}', 'stalled': 'not turning',
@@ -17,9 +17,7 @@
       'banner.critical': '{src} at {temp} °C (limit {limit} °C): every fan at full speed.',
       'banner.failsafe': 'CPU temperature unreadable: every fan at full speed.',
       'banner.readonly': 'Another program drives the fans ({what}). FanFlow only shows readings.',
-      'banner.external': 'a fan was changed outside FanFlow',
-      'banner.externalFan': '{fan} taken back by the BIOS or another program',
-      'banner.taken': '{fan} was taken back by the BIOS or another program. FanFlow only shows readings and tries again in 5 minutes, or as soon as you save the settings.',
+      'banner.taken': '{fan} was taken back by the BIOS or another program. FanFlow leaves it alone and keeps driving the other fans; it tries again later, or as soon as you save the settings. To stop this, set {fan} to BIOS.',
       'banner.bios': 'FanFlow is switched off: the BIOS drives the fans.',
       'banner.stopped': 'The FanFlow service is not running.',
       'banner.new': 'New fan output(s) found: {n}.', 'banner.missing': '{n} fan(s) no longer found: {list}.',
@@ -49,7 +47,7 @@
       'mode.auto': 'Auto', 'mode.bios': 'BIOS', 'mode.readonly': 'Lecture seule', 'mode.failsafe': 'Sécurité',
       'mode.critical': 'Critique', 'mode.detecting': 'Détection', 'mode.starting': 'Démarrage', 'mode.stopped': 'Arrêté', 'mode.stale': 'Ne répond pas',
       'preset.silent': 'Silencieux', 'preset.balanced': 'Équilibré', 'preset.performance': 'Performance', 'preset.custom': 'Personnalisé',
-      'src.cpu': 'CPU', 'src.gpu': 'GPU', 'src.gpus': 'Tous les GPU', 'src.hdd': 'Disques', 'src.ssd': 'SSD', 'src.fixed': 'Fixe', 'src.bios': 'BIOS',
+      'src.cpu': 'CPU', 'src.gpu': 'GPU', 'src.gpus': 'Tous les GPU', 'src.hdd': 'Disques', 'src.ssd': 'SSD', 'src.fixed': 'Fixe', 'src.bios': 'BIOS', 'src.taken': 'BIOS',
       'role.cpu': 'Ventilateur CPU', 'role.case': 'Ventilateur boîtier',
       'fan': 'Ventilateur {n}', 'rpm': 'tr/min', 'asleep': '{n} en veille', 'allAsleep': 'tous en veille', 'noReading': 'pas de mesure',
       'updated': 'mis à jour il y a {s} s', 'drivenBy': 'commandé par {src}', 'stalled': 'ne tourne pas',
@@ -59,9 +57,7 @@
       'banner.critical': '{src} à {temp} °C (limite {limit} °C) : tous les ventilateurs à fond.',
       'banner.failsafe': 'Température CPU illisible : tous les ventilateurs à fond.',
       'banner.readonly': 'Un autre programme pilote les ventilateurs ({what}). FanFlow affiche seulement les mesures.',
-      'banner.external': 'un ventilateur a été changé en dehors de FanFlow',
-      'banner.externalFan': '{fan} repris par le BIOS ou un autre programme',
-      'banner.taken': '{fan} a été repris par le BIOS ou un autre programme. FanFlow affiche seulement les mesures et réessaie dans 5 minutes, ou dès que vous enregistrez les réglages.',
+      'banner.taken': '{fan} a été repris par le BIOS ou un autre programme. FanFlow le laisse faire et continue de piloter les autres ventilateurs ; il réessaiera plus tard, ou dès que vous enregistrez les réglages. Pour ne plus voir ce message, réglez {fan} sur BIOS.',
       'banner.bios': 'FanFlow est désactivé : le BIOS pilote les ventilateurs.',
       'banner.stopped': 'Le service FanFlow ne tourne pas.',
       'banner.new': 'Nouvelle(s) sortie(s) de ventilateur trouvée(s) : {n}.', 'banner.missing': '{n} ventilateur(s) introuvable(s) : {list}.',
@@ -117,24 +113,18 @@
     var m = /(?:pwm|fan)(\d+)$/.exec(f.id || '');
     return t('fan', { n: m ? m[1] : '?' });
   }
-  // What the read-only banner lists: the programs found, or the fan changed behind FanFlow's back.
+  // What the read-only banner lists: the programs found.
   function conflictText(state) {
-    return (state.conflicts || []).map(function (c) {
-      if (c !== 'external') return c;
-      var f = takenFan(state);
-      return f ? t('banner.externalFan', { fan: fanName(f) }) : t('banner.external');
-    }).join(', ');
+    return (state.conflicts || []).join(', ');
   }
-  function takenFan(state) {
-    var id = (state.external || {}).fan, f = null;
-    (state.fans || []).forEach(function (x) { if (x.id === id) f = x; });
-    return f;
-  }
-  // Text of the read-only banner: one fan taken back gets its own sentence.
   function readonlyText(state) {
-    var c = state.conflicts || [], f = takenFan(state);
-    if (c.length === 1 && c[0] === 'external' && f) return t('banner.taken', { fan: fanName(f) });
     return t('banner.readonly', { what: conflictText(state) });
+  }
+  // Fans taken back by the BIOS or another program: one sentence per fan.
+  function takenText(state) {
+    var ids = (state.taken || []).map(function (x) { return x.fan; });
+    return (state.fans || []).filter(function (f) { return ids.indexOf(f.id) >= 0; })
+      .map(function (f) { return t('banner.taken', { fan: fanName(f) }); }).join(' ');
   }
   // State of a fan FanFlow does not drive: "running since 14:32", "stopped since 14:40".
   function otherStatus(o) {
@@ -203,6 +193,6 @@
     return { line: line, area: '0,24 ' + line + ' 100,24' };
   }
 
-  window.FanFlow = { t: t, esc: esc, lang: lang, gpuName: gpuName, sourceName: sourceName, fanName: fanName, conflictText: conflictText, readonlyText: readonlyText, otherStatus: otherStatus, heat: heat, limitFor: limitFor, rotor: rotor, spin: spin, hold: hold, sparkPoints: sparkPoints,
+  window.FanFlow = { t: t, esc: esc, lang: lang, gpuName: gpuName, sourceName: sourceName, fanName: fanName, conflictText: conflictText, readonlyText: readonlyText, takenText: takenText, otherStatus: otherStatus, heat: heat, limitFor: limitFor, rotor: rotor, spin: spin, hold: hold, sparkPoints: sparkPoints,
     base: '/plugins/fanflow' };
 })();

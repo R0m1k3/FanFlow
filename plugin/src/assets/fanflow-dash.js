@@ -45,6 +45,7 @@
     if (m === 'readonly' && s.conflicts && s.conflicts.length) return ['warm', F.readonlyText(s)];
     if (m === 'bios') return ['info', t('banner.bios')];
     if (m === 'stopped' || m === 'stale') return ['warm', t('banner.stopped')];
+    if (m === 'auto' && s.taken && s.taken.length) return ['warm', F.takenText(s)];
     return null;
   }
 

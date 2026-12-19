@@ -11,7 +11,8 @@ function sim_step(string $root): void {
     // 'clamp': a chip that reads back less than written. 'fight': another program keeps changing
     // the output (a new value at each tick). 'takeover': it puts the output back in automatic mode.
     if (isset($f['fight'])) { file_put_contents("$dir/pwm{$f['pwm']}_enable", "1\n"); $n = (int)@file_get_contents("$root/fight") + 1; file_put_contents("$root/fight", $n); file_put_contents("$dir/pwm{$f['pwm']}", (100 + $n * 53 % 150) . "\n"); }
-    if (isset($f['takeover'])) file_put_contents("$dir/pwm{$f['pwm']}_enable", "5\n");
+    // 'takeover' true: for good; a number: until the (fake) clock reaches it.
+    if (isset($f['takeover']) && ($f['takeover'] === true || ff_now() < $f['takeover'])) file_put_contents("$dir/pwm{$f['pwm']}_enable", "5\n");
     // 'ramp': the chip moves its output step by step towards the value written (smooth ramp).
     if (isset($f['ramp'])) {
       $file = "$dir/pwm{$f['pwm']}"; $mem = "$root/ramp-{$f['pwm']}.json";
@@ -36,5 +37,8 @@ function sim_step(string $root): void {
 }
 
 function ff_sim_tick(float $seconds): void {
+  // 'clock' in sim.json: simulated seconds per real second of sleep (FANFLOW_CLOCK moves on).
+  $sim = json_decode((string)@file_get_contents(ff_root() . '/sim.json'), true);
+  if (!empty($sim['clock'])) putenv('FANFLOW_CLOCK=' . ((float)(getenv('FANFLOW_CLOCK') ?: 1800000000) + $seconds * $sim['clock']));
   sim_step(ff_root());
 }

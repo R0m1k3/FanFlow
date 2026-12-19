@@ -1,4 +1,9 @@
 ###@@VERSION@@
+- A fan taken back by the BIOS (ASUS Q-Fan) or another program no longer stops FanFlow from driving all the others. Only that fan is left alone and shown as "BIOS"; the others stay driven by their curves.
+- FanFlow tries that fan again after 5, 10, 20 and 40 minutes, then every hour, or as soon as you save the settings. It sends only one notification, instead of one every 30 minutes, and tells you how to stop it: set that fan to BIOS, or turn Q-Fan off for its header.
+- A write refused by the driver is now logged as such instead of being taken for another program.
+
+###2026.12.08.0908
 - Smoother Dashboard: the tile used to be rebuilt from scratch every 3 seconds, which made the fan icons jump and the Dashboard stutter. It is now built once; each reading only changes the numbers, bars and curves that moved.
 - Fan icons change speed without jumping back to their starting position, and stop while the tile is off screen or the tab is hidden. No reading is requested then either.
 - The tile shows its last reading at once when the Dashboard opens, instead of appearing a moment later and pushing the tiles below it.
